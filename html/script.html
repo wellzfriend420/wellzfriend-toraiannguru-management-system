@@ -1,0 +1,2148 @@
+<script>
+const App = { masters: {}, currentPage: "home" };
+
+// GAS URLを取得（直接指定）
+function getBaseUrl() {
+  return window.location.href.split(/[?#]/)[0];
+}
+
+document.addEventListener("DOMContentLoaded", function() {
+  initClock();
+  loadMasters().then(function() { navigate("home"); });
+  bindNav();
+  document.getElementById("menuToggle").addEventListener("click", function() {
+    document.getElementById("sidebar").classList.toggle("open");
+  });
+});
+
+function initClock() {
+  var el = document.getElementById("clock");
+  function tick() {
+    el.textContent = new Date().toLocaleString("ja-JP", {
+      year:"numeric", month:"2-digit", day:"2-digit",
+      hour:"2-digit", minute:"2-digit", weekday:"short"
+    });
+  }
+  tick();
+  setInterval(tick, 1000);
+}
+
+function loadMasters() {
+  return callGet("getMasters").then(function(res) {
+    if (res.success) App.masters = res.data;
+  }).catch(function(e) { console.error("マスタ失敗", e); });
+}
+
+function bindNav() {
+  document.querySelectorAll(".nav-item").forEach(function(el) {
+    el.addEventListener("click", function(e) {
+      e.preventDefault();
+      navigate(el.dataset.page);
+      document.getElementById("sidebar").classList.remove("open");
+    });
+  });
+}
+
+function navigate(page) {
+  App.currentPage = page;
+  document.querySelectorAll(".nav-item").forEach(function(el) {
+    el.classList.toggle("active", el.dataset.page === page);
+  });
+  var titles = {
+    home:"ホーム", purchase:"仕入入力", process:"工程入力",
+    production:"製造入力", sales:"売上入力", consignment:"委託販売管理",
+    attendance:"勤怠入力", inventory:"在庫管理", receivable:"売掛管理",
+    cashflow:"資金繰り", "analysis-dept":"部門別損益",
+    "analysis-product":"商品別損益",
+    "analysis-person":"人別分析", "analysis-process":"工程分析", master:"マスタ管理"
+  };
+  document.getElementById("pageTitle").textContent = titles[page] || page;
+  var main = document.getElementById("mainContent");
+  main.innerHTML = '<div class="loading-screen"><div class="spinner"></div><p>読み込み中...</p></div>';
+  var renderers = {
+    home: renderHome, purchase: renderPurchase, process: renderProcess,
+    sales: renderSales, production: renderProduction,
+    consignment: renderConsignment, attendance: renderAttendance,
+    inventory: renderInventory, receivable: renderReceivable,
+    cashflow: renderCashflow, master: renderMaster,
+    "analysis-person": renderPersonAnalysis,
+    "analysis-dept": renderDeptPL,
+    "analysis-product": renderProductPL
+  };
+  var fn = renderers[page];
+  if (fn) {
+    fn().catch(function(err) {
+      main.innerHTML = '<div class="alert alert-high">エラー: ' + escapeHtml(err.message) + '</div>';
+    });
+  } else {
+    main.innerHTML = '<div class="card"><div class="card-body"><div class="alert alert-low">🚧 このページはPhase2で実装予定です。</div></div></div>';
+  }
+}
+
+// API通信
+function callGet(action, params) {
+  params = params || {};
+  var url = getBaseUrl() + "?action=" + encodeURIComponent(action);
+  Object.keys(params).forEach(function(k) {
+    url += "&" + k + "=" + encodeURIComponent(params[k]);
+  });
+  return fetch(url).then(function(res) {
+    return res.text();
+  }).then(function(text) {
+    try { return sanitizeApiResponse(JSON.parse(text)); }
+    catch(e) { return { success: false, message: "解析エラー: " + escapeHtml(text.substring(0, 100)) }; }
+  });
+}
+
+function callPost(action, data) {
+  var requestId = createRequestId();
+  return fetch(getBaseUrl(), {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({ action: action, data: data, requestId: requestId }),
+    redirect: "follow"
+  }).then(function(res) {
+    return res.text();
+  }).then(function(text) {
+    try { return sanitizeApiResponse(JSON.parse(text)); }
+    catch(e) { return { success: false, message: "解析エラー: " + escapeHtml(text.substring(0, 200)) }; }
+  });
+}
+
+function createRequestId() {
+  if (window.crypto && typeof window.crypto.randomUUID === "function") {
+    return window.crypto.randomUUID().replace(/-/g, "");
+  }
+  return Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+}
+
+function escapeHtml(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sanitizeApiResponse(value) {
+  if (typeof value === "string") return escapeHtml(value);
+  if (Array.isArray(value)) return value.map(sanitizeApiResponse);
+  if (value && typeof value === "object") {
+    var clean = {};
+    Object.keys(value).forEach(function(key) { clean[key] = sanitizeApiResponse(value[key]); });
+    return clean;
+  }
+  return value;
+}
+
+function showToast(msg, isError) {
+  var t = document.getElementById("toast");
+  t.textContent = msg;
+  t.className = "toast show" + (isError ? " error" : "");
+  setTimeout(function() { t.className = "toast"; }, 3000);
+}
+
+function fmt(n) { return Number(n || 0).toLocaleString("ja-JP"); }
+function fmtYen(n) { return "¥" + fmt(n); }
+function today() { return new Date().toISOString().split("T")[0]; }
+
+function statusBadge(status) {
+  var map = {
+    "未回収": "badge-red", "一部入金": "badge-yellow", "入金済": "badge-green",
+    "未払": "badge-red", "一部支払": "badge-yellow", "支払済": "badge-green",
+    "支払予定済み": "badge-blue",
+    "予定": "badge-gray", "実績": "badge-green",
+  };
+  return '<span class="badge ' + (map[status] || "badge-gray") + '">' + status + '</span>';
+}
+
+function makeOptions(arr, valueKey, labelKey, selected) {
+  return arr.map(function(a) {
+    return '<option value="' + a[valueKey] + '"' + (a[valueKey] == selected ? " selected" : "") + '>' + a[labelKey] + '</option>';
+  }).join("");
+}
+
+// ホーム
+function renderHome() {
+  var main = document.getElementById("mainContent");
+  return callGet("getHomeSummary").then(function(res) {
+    if (!res.success) {
+      main.innerHTML = '<div class="alert alert-high">データ取得に失敗しました: ' + res.message + '</div>';
+      return;
+    }
+    var d = res.data;
+    var accHtml = d.accountBalances.length === 0 ? '<p style="color:var(--text-light)">口座データなし</p>' :
+      d.accountBalances.map(function(a) {
+        return '<div style="display:flex;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border)"><span>' + a.name + '</span><span>' + fmtYen(a.balance) + '</span></div>';
+      }).join("");
+    var alertHtml = (d.overdueReceivable > 0 ? '<div class="alert alert-high">売掛回収遅延：' + d.overdueReceivable + '件</div>' : "") +
+      (d.overduePayable > 0 ? '<div class="alert alert-mid">買掛支払遅延：' + d.overduePayable + '件</div>' : "") +
+      (d.overdueReceivable === 0 && d.overduePayable === 0 ? '<div class="alert" style="background:var(--green-pale);border-left:4px solid var(--green-mid)">✅ アラートなし</div>' : "");
+    main.innerHTML =
+      '<div class="grid-4" style="margin-bottom:20px;">' +
+        '<div class="summary-card"><div class="summary-label">💰 現預金残高</div><div class="summary-value">' + fmtYen(d.totalCash) + '</div></div>' +
+        '<div class="summary-card"><div class="summary-label">📥 未回収売掛</div><div class="summary-value' + (d.overdueReceivable > 0 ? ' danger' : '') + '">' + fmtYen(d.totalReceivable) + '</div></div>' +
+        '<div class="summary-card"><div class="summary-label">📤 未払買掛</div><div class="summary-value">' + fmtYen(d.totalPayable) + '</div></div>' +
+        '<div class="summary-card"><div class="summary-label">🏦 口座数</div><div class="summary-value">' + d.accountBalances.length + '</div></div>' +
+      '</div>' +
+      '<div class="grid-2" style="margin-bottom:20px;">' +
+        '<div class="card"><div class="card-header"><span class="card-title">🏦 口座別残高</span></div><div class="card-body">' + accHtml + '</div></div>' +
+        '<div class="card"><div class="card-header"><span class="card-title">🔔 アラート</span></div><div class="card-body">' + alertHtml + '</div></div>' +
+      '</div>' +
+      '<div class="card"><div class="card-header"><span class="card-title">⚡ クイック入力</span></div><div class="card-body" style="display:flex;gap:10px;flex-wrap:wrap;">' +
+        '<button class="btn btn-primary" onclick="navigate(\'purchase\')">📦 仕入を登録</button>' +
+        '<button class="btn btn-primary" onclick="navigate(\'sales\')">💴 売上を登録</button>' +
+        '<button class="btn btn-secondary" onclick="navigate(\'process\')">⚙️ 工程を記録</button>' +
+      '</div></div>';
+  });
+}
+
+// 仕入入力
+function renderPurchase() {
+  var main = document.getElementById("mainContent");
+  main.innerHTML =
+    '<div class="tabs" id="purchaseTabs">' +
+      '<button class="tab-btn active" onclick="switchPurchaseTab(\'input\', this)">📦 入力</button>' +
+      '<button class="tab-btn" onclick="switchPurchaseTab(\'list\', this)">📋 一覧</button>' +
+    '</div>' +
+    '<div id="purchaseTabContent"></div>';
+  loadPurchaseInputForm();
+  return Promise.resolve();
+}
+
+function switchPurchaseTab(type, btn) {
+  document.querySelectorAll("#purchaseTabs .tab-btn").forEach(function(b) { b.classList.remove("active"); });
+  btn.classList.add("active");
+  if (type === "input") loadPurchaseInputForm();
+  else loadPurchaseListTable();
+}
+
+function loadPurchaseInputForm() {
+  var el = document.getElementById("purchaseTabContent");
+  var partners = (App.masters.partners || []).filter(function(p) { return p["区分"] === "仕入先" || !p["区分"]; });
+  var accounts = App.masters.accounts || [];
+  var depts = App.masters.departments || [];
+  el.innerHTML =
+    '<div class="card"><div class="card-header"><span class="card-title">📦 仕入入力</span></div><div class="card-body">' +
+    '<div class="form-grid">' +
+      '<div class="form-group"><label class="form-label">仕入日<span class="req">*</span></label><input type="date" class="form-control" id="pu_date" value="' + today() + '"></div>' +
+      '<div class="form-group"><label class="form-label">仕入先<span class="req">*</span></label><select class="form-control" id="pu_partnerId"><option value="">選択してください</option>' + makeOptions(partners,"取引先ID","取引先名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">品目名<span class="req">*</span></label><input type="text" class="form-control" id="pu_itemName" placeholder="れんこん（泥つき）"></div>' +
+      '<div class="form-group"><label class="form-label">数量<span class="req">*</span></label><input type="number" class="form-control" id="pu_qty" placeholder="100" oninput="calcPurchaseTotal()"></div>' +
+      '<div class="form-group"><label class="form-label">単位</label><select class="form-control" id="pu_unit"><option value="kg">kg</option><option value="個">個</option><option value="箱">箱</option></select></div>' +
+      '<div class="form-group"><label class="form-label">金額<span class="req">*</span></label><input type="number" class="form-control" id="pu_amount" placeholder="50000" oninput="calcPurchaseTotal()"></div>' +
+      '<div class="form-group"><label class="form-label">単価（自動）</label><input type="text" class="form-control" id="pu_unitPrice" readonly style="background:var(--surface2)"></div>' +
+      '<div class="form-group"><label class="form-label">部門<span class="req">*</span></label><select class="form-control" id="pu_deptId"><option value="">選択してください</option>' + makeOptions(depts,"部門ID","部門名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">支払区分<span class="req">*</span></label><select class="form-control" id="pu_payType"><option value="掛仕入">掛仕入</option><option value="現金即払">現金即払</option><option value="振込即払">振込即払</option></select></div>' +
+      '<div class="form-group"><label class="form-label">支払予定日</label><input type="date" class="form-control" id="pu_payDate"></div>' +
+      '<div class="form-group"><label class="form-label">支払口座</label><select class="form-control" id="pu_payAccount"><option value="">選択してください</option>' + makeOptions(accounts,"口座ID","口座名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">ロット番号</label><input type="text" class="form-control" id="pu_lotNo" placeholder="R-001"></div>' +
+      '<div class="form-group full"><label class="form-label">メモ</label><textarea class="form-control" id="pu_memo" rows="2"></textarea></div>' +
+    '</div>' +
+    '<div class="form-actions"><button class="btn btn-secondary" onclick="loadPurchaseInputForm()">リセット</button><button class="btn btn-primary" id="pu_submit" onclick="submitPurchase()">✅ 仕入を登録</button></div>' +
+    '</div></div>';
+}
+
+function loadPurchaseListTable() {
+  var el = document.getElementById("purchaseTabContent");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  callGet("getPurchases").then(function(res) {
+    var items = res.success ? res.data : [];
+    var rows = items.length === 0
+      ? '<tr><td colspan="9" style="text-align:center;color:var(--text-light)">仕入データがありません</td></tr>'
+      : items.map(function(p) {
+          var isCancelled = p["状態"] === "取消済み";
+          var canCancel = !isCancelled && (!p["買掛状態"] || p["買掛状態"] === "未払" || p["買掛状態"] === "");
+          return '<tr' + (isCancelled ? ' style="opacity:0.5"' : '') + '>' +
+            '<td>' + p["仕入日"] + '</td>' +
+            '<td>' + p["取引先名"] + '</td>' +
+            '<td>' + p["品目ID"] + '</td>' +
+            '<td style="text-align:right">' + fmt(p["数量"]) + p["単位"] + '</td>' +
+            '<td style="text-align:right">' + fmtYen(p["金額"]) + '</td>' +
+            '<td>' + p["支払区分"] + '</td>' +
+            '<td>' + (isCancelled ? '<span class="badge badge-gray">取消済み</span>' : (p["買掛状態"] ? statusBadge(p["買掛状態"]) : "-")) + '</td>' +
+            '<td>' + (isCancelled ? "-" : (canCancel ? '<button class="btn btn-secondary btn-sm" onclick="cancelPurchase(\'' + p["仕入ID"] + '\')">取消</button>' : '<span style="font-size:11px;color:var(--text-light)">支払予定済みのため取消不可</span>')) + '</td>' +
+          '</tr>';
+        }).join("");
+
+    el.innerHTML =
+      '<div class="card"><div class="card-header"><span class="card-title">仕入一覧</span></div><div class="card-body">' +
+      '<div class="table-wrap"><table class="data-table">' +
+        '<thead><tr><th>仕入日</th><th>取引先</th><th>品目</th><th>数量</th><th>金額</th><th>支払区分</th><th>買掛状態</th><th></th></tr></thead>' +
+        '<tbody>' + rows + '</tbody>' +
+      '</table></div></div></div>';
+  });
+}
+
+function cancelPurchase(purchaseId) {
+  if (!confirm("この仕入を取消しますか？在庫・買掛も取消されます。")) return;
+  callPost("cancelPurchase", { purchaseId: purchaseId }).then(function(res) {
+    if (res.success) { showToast("仕入を取消しました"); loadPurchaseListTable(); }
+    else showToast("エラー: " + res.message, true);
+  });
+}
+
+function calcPurchaseTotal() {
+  var qty = parseFloat(document.getElementById("pu_qty").value) || 0;
+  var amt = parseFloat(document.getElementById("pu_amount").value) || 0;
+  document.getElementById("pu_unitPrice").value = qty > 0 ? Math.round(amt/qty) + "円/kg" : "";
+}
+
+function submitPurchase() {
+  var partnerId = document.getElementById("pu_partnerId").value;
+  var itemName  = document.getElementById("pu_itemName").value;
+  var qty       = document.getElementById("pu_qty").value;
+  var amount    = document.getElementById("pu_amount").value;
+  var deptId    = document.getElementById("pu_deptId").value;
+  if (!partnerId) { showToast("仕入先を選択してください（マスタ管理で取引先の登録が必要です）", true); return; }
+  if (!deptId) { showToast("部門を選択してください", true); return; }
+  if (!itemName || !qty || !amount) {
+    showToast("必須項目を入力してください", true); return;
+  }
+  var partner = (App.masters.partners || []).find(function(p) { return p["取引先ID"] === partnerId; });
+  var btn = document.getElementById("pu_submit");
+  btn.textContent = "登録中..."; btn.disabled = true;
+  callPost("savePurchase", {
+    purchaseDate: document.getElementById("pu_date").value,
+    partnerId: partnerId,
+    partnerName: partner ? partner["取引先名"] : "",
+    itemId: itemName, itemName: itemName,
+    quantity: qty, unit: document.getElementById("pu_unit").value,
+    amount: amount, deptId: deptId,
+    paymentType: document.getElementById("pu_payType").value,
+    scheduledPayDate: document.getElementById("pu_payDate").value,
+    payAccountId: document.getElementById("pu_payAccount").value,
+    lotNo: document.getElementById("pu_lotNo").value,
+    memo: document.getElementById("pu_memo").value
+  }).then(function(res) {
+    btn.textContent = "✅ 仕入を登録"; btn.disabled = false;
+    if (res.success) { showToast("仕入を登録しました"); loadPurchaseInputForm(); }
+    else showToast("エラー: " + res.message, true);
+  });
+}
+
+// 売上入力
+function renderSales() {
+  var main = document.getElementById("mainContent");
+  var products = App.masters.products || [];
+  var accounts = App.masters.accounts || [];
+  var depts = App.masters.departments || [];
+  var partners = App.masters.partners || [];
+  main.innerHTML =
+    '<div class="card"><div class="card-header"><span class="card-title">💴 売上入力</span></div><div class="card-body">' +
+    '<div class="form-grid">' +
+      '<div class="form-group"><label class="form-label">販売日<span class="req">*</span></label><input type="date" class="form-control" id="s_date" value="' + today() + '"></div>' +
+      '<div class="form-group"><label class="form-label">販売区分</label><select class="form-control" id="s_salesType"><option>卸</option><option>小売</option><option>委託販売</option><option>イベント販売</option></select></div>' +
+      '<div class="form-group"><label class="form-label">取引先<span class="req">*</span></label><select class="form-control" id="s_partnerId"><option value="">選択してください</option>' + makeOptions(partners,"取引先ID","取引先名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">部門</label><select class="form-control" id="s_deptId"><option value="">選択してください</option>' + makeOptions(depts,"部門ID","部門名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">商品<span class="req">*</span></label><select class="form-control" id="s_productId"><option value="">選択してください</option>' + makeOptions(products,"商品ID","商品名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">フレーバー</label><select class="form-control" id="s_flavor"><option value="">なし</option><option>うすしお</option><option>のり塩</option><option>コンソメ</option><option>梅</option><option>その他</option></select></div>' +
+      '<div class="form-group"><label class="form-label">数量<span class="req">*</span></label><input type="number" class="form-control" id="s_qty" oninput="calcSalesTotal()"></div>' +
+      '<div class="form-group"><label class="form-label">単価<span class="req">*</span></label><input type="number" class="form-control" id="s_unitPrice" oninput="calcSalesTotal()"></div>' +
+      '<div class="form-group"><label class="form-label">金額（自動）</label><input type="text" class="form-control" id="s_amount" readonly style="background:var(--surface2);font-weight:700"></div>' +
+      '<div class="form-group"><label class="form-label">売掛区分</label><select class="form-control" id="s_recType"><option>掛売上</option><option>現金売上</option><option>即日入金</option></select></div>' +
+      '<div class="form-group"><label class="form-label">入金予定日</label><input type="date" class="form-control" id="s_recDate"></div>' +
+      '<div class="form-group"><label class="form-label">入金口座</label><select class="form-control" id="s_recAccount"><option value="">選択してください</option>' + makeOptions(accounts,"口座ID","口座名") + '</select></div>' +
+      '<div class="form-group full"><label class="form-label">メモ</label><textarea class="form-control" id="s_memo" rows="2"></textarea></div>' +
+    '</div>' +
+    '<div class="form-actions"><button class="btn btn-secondary" onclick="navigate(\'sales\')">リセット</button><button class="btn btn-primary" id="s_submit" onclick="submitSales()">✅ 売上を登録</button></div>' +
+    '</div></div>';
+  return Promise.resolve();
+}
+
+function calcSalesTotal() {
+  var qty = parseFloat(document.getElementById("s_qty").value) || 0;
+  var price = parseFloat(document.getElementById("s_unitPrice").value) || 0;
+  document.getElementById("s_amount").value = qty > 0 && price > 0 ? fmtYen(qty * price) : "";
+}
+
+function submitSales() {
+  var partnerId = document.getElementById("s_partnerId").value;
+  var productId = document.getElementById("s_productId").value;
+  var qty = document.getElementById("s_qty").value;
+  var unitPrice = document.getElementById("s_unitPrice").value;
+  if (!partnerId || !productId || !qty || !unitPrice) {
+    showToast("必須項目を入力してください", true); return;
+  }
+  var partner = (App.masters.partners || []).find(function(p) { return p["取引先ID"] === partnerId; });
+  var btn = document.getElementById("s_submit");
+  btn.textContent = "登録中..."; btn.disabled = true;
+  callPost("saveSales", {
+    salesDate: document.getElementById("s_date").value,
+    salesType: document.getElementById("s_salesType").value,
+    partnerId: partnerId,
+    partnerName: partner ? partner["取引先名"] : "",
+    deptId: document.getElementById("s_deptId").value,
+    productId: productId,
+    flavor: document.getElementById("s_flavor").value,
+    quantity: qty, unit: "袋", unitPrice: unitPrice,
+    amount: parseFloat(qty) * parseFloat(unitPrice),
+    receivableType: document.getElementById("s_recType").value,
+    scheduledReceiveDate: document.getElementById("s_recDate").value,
+    receiveAccountId: document.getElementById("s_recAccount").value,
+    memo: document.getElementById("s_memo").value
+  }).then(function(res) {
+    btn.textContent = "✅ 売上を登録"; btn.disabled = false;
+    if (res.success) { showToast("売上を登録しました"); navigate("sales"); }
+    else showToast("エラー: " + res.message, true);
+  });
+}
+
+// 工程入力
+function renderProcess() {
+  var main = document.getElementById("mainContent");
+  var depts = App.masters.departments || [];
+  var emps = App.masters.employees || [];
+  var rawMaterials = (App.masters.products || []).filter(function(p) { return p["カテゴリ"] === "原料"; });
+  var products = App.masters.products || [];
+  main.innerHTML =
+    '<div class="card"><div class="card-header"><span class="card-title">⚙️ 工程実績入力</span></div><div class="card-body">' +
+    '<div class="form-grid">' +
+      '<div class="form-group"><label class="form-label">作業日<span class="req">*</span></label><input type="date" class="form-control" id="p_workDate" value="' + today() + '"></div>' +
+      '<div class="form-group"><label class="form-label">ロット番号</label><input type="text" class="form-control" id="p_lotNo" placeholder="R-001"></div>' +
+      '<div class="form-group"><label class="form-label">部門<span class="req">*</span></label><select class="form-control" id="p_deptId" onchange="filterProcesses()"><option value="">選択してください</option>' + makeOptions(depts,"部門ID","部門名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">工程<span class="req">*</span></label><select class="form-control" id="p_processId"><option value="">部門を先に選択</option></select></div>' +
+      '<div class="form-group"><label class="form-label">使用する原料<span class="req">*</span></label><select class="form-control" id="p_rawMaterialId"><option value="">選択してください</option>' + makeOptions(rawMaterials,"商品ID","商品名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">作業前数量（原料使用量）<span class="req">*</span></label><input type="number" class="form-control" id="p_beforeQty" placeholder="1000" oninput="calcYield()"></div>' +
+      '<div class="form-group"><label class="form-label">加工後の商品<span class="req">*</span></label><select class="form-control" id="p_outputProductId"><option value="">選択してください</option>' + makeOptions(products,"商品ID","商品名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">作業後数量（出来上がり量）<span class="req">*</span></label><input type="number" class="form-control" id="p_afterQty" placeholder="750" oninput="calcYield()"></div>' +
+      '<div class="form-group"><label class="form-label">単位</label><select class="form-control" id="p_unit"><option value="g">g</option><option value="kg">kg</option><option value="袋">袋</option></select></div>' +
+      '<div class="form-group"><label class="form-label">振分先</label><select class="form-control" id="p_destination"><option value="卸用">卸用</option><option value="チップス用">チップス用</option><option value="廃棄">廃棄</option></select></div>' +
+      '<div class="form-group"><label class="form-label">開始時間</label><input type="time" class="form-control" id="p_startTime" oninput="calcTotalTime()"></div>' +
+      '<div class="form-group"><label class="form-label">終了時間</label><input type="time" class="form-control" id="p_endTime" oninput="calcTotalTime()"></div>' +
+      '<div class="form-group"><label class="form-label">合計作業時間（分）</label><input type="number" class="form-control" id="p_totalMinutes" placeholder="120"></div>' +
+      '<div class="form-group"><label class="form-label">歩留まり率（自動）</label><input type="text" class="form-control" id="p_yieldRate" readonly style="background:var(--surface2);font-weight:700"></div>' +
+    '</div>' +
+    '<div id="yieldResult" style="display:none;margin-top:12px;display:grid;grid-template-columns:repeat(4,1fr);gap:12px;">' +
+      '<div style="background:var(--green-pale);padding:12px;border-radius:8px;text-align:center"><div style="font-size:11px;color:var(--text-light)">歩留まり率</div><div id="res_yield" style="font-size:22px;font-weight:800;color:var(--green-dark)">-</div></div>' +
+      '<div style="background:var(--red-pale);padding:12px;border-radius:8px;text-align:center"><div style="font-size:11px;color:var(--text-light)">ロス量</div><div id="res_loss" style="font-size:22px;font-weight:800;color:var(--red)">-</div></div>' +
+      '<div style="background:var(--yellow-pale);padding:12px;border-radius:8px;text-align:center"><div style="font-size:11px;color:var(--text-light)">ロス率</div><div id="res_lossRate" style="font-size:22px;font-weight:800;color:var(--yellow)">-</div></div>' +
+      '<div style="background:var(--blue-pale);padding:12px;border-radius:8px;text-align:center"><div style="font-size:11px;color:var(--text-light)">g/時</div><div id="res_kgph" style="font-size:22px;font-weight:800;color:var(--blue)">-</div></div>' +
+    '</div>' +
+    '<div style="margin-top:24px"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px"><div style="font-size:13px;font-weight:700;color:var(--green-dark)">👥 担当者</div><button class="btn btn-secondary btn-sm" onclick="addWorkerRow()">＋ 追加</button></div>' +
+    '<div id="workerList" class="worker-list"></div></div>' +
+    '<div class="form-group full" style="margin-top:16px"><label class="form-label">メモ</label><textarea class="form-control" id="p_memo" rows="2"></textarea></div>' +
+    '<div class="form-actions"><button class="btn btn-secondary" onclick="navigate(\'process\')">リセット</button><button class="btn btn-primary" id="p_submit" onclick="submitProcess()">✅ 工程実績を登録</button></div>' +
+    '</div></div>';
+  workerRowCount = 0;
+  addWorkerRow();
+  return Promise.resolve();
+}
+
+function filterProcesses() {
+  var deptId = document.getElementById("p_deptId").value;
+  var procs = (App.masters.processes || []).filter(function(p) { return p["部門ID"] === deptId; });
+  var sel = document.getElementById("p_processId");
+  sel.innerHTML = '<option value="">選択してください</option>' + makeOptions(procs,"工程ID","工程名");
+}
+
+function calcYield() {
+  var before = parseFloat(document.getElementById("p_beforeQty").value) || 0;
+  var after  = parseFloat(document.getElementById("p_afterQty").value)  || 0;
+  if (before <= 0) return;
+  var yieldRate = Math.round(after/before*10000)/100;
+  var lossQty   = Math.round((before-after)*100)/100;
+  var lossRate  = Math.round(lossQty/before*10000)/100;
+  var mins = parseFloat(document.getElementById("p_totalMinutes").value) || 0;
+  var kgph = mins > 0 ? Math.round(after/(mins/60)*100)/100 : 0;
+  document.getElementById("p_yieldRate").value = yieldRate + "%";
+  document.getElementById("yieldResult").style.display = "grid";
+  document.getElementById("res_yield").textContent    = yieldRate + "%";
+  document.getElementById("res_loss").textContent     = lossQty + "kg";
+  document.getElementById("res_lossRate").textContent = lossRate + "%";
+  document.getElementById("res_kgph").textContent     = kgph || "-";
+}
+
+function calcTotalTime() {
+  var start = document.getElementById("p_startTime").value;
+  var end   = document.getElementById("p_endTime").value;
+  if (!start || !end) return;
+  var sm = start.split(":"); var em = end.split(":");
+  var mins = (parseInt(em[0])*60+parseInt(em[1])) - (parseInt(sm[0])*60+parseInt(sm[1]));
+  if (mins > 0) { document.getElementById("p_totalMinutes").value = mins; calcYield(); }
+}
+
+var workerRowCount = 0;
+function addWorkerRow() {
+  var emps = App.masters.employees || [];
+  var id = ++workerRowCount;
+  var row = document.createElement("div");
+  row.className = "worker-row"; row.id = "workerRow_" + id;
+  row.innerHTML =
+    '<div><div class="worker-row-label">担当者</div><select class="form-control" id="w_emp_' + id + '"><option value="">選択</option>' + makeOptions(emps,"従業員ID","氏名") + '</select></div>' +
+    '<div><div class="worker-row-label">作業時間(分)</div><input type="number" class="form-control" id="w_mins_' + id + '" placeholder="60"></div>' +
+    '<div><div class="worker-row-label">作業量</div><input type="number" class="form-control" id="w_qty_' + id + '" placeholder="50"></div>' +
+    '<div><div class="worker-row-label">生産性(kg/h)</div><input type="text" class="form-control" id="w_prod_' + id + '" readonly style="background:var(--surface2)"></div>' +
+    '<button class="btn-remove-worker" onclick="document.getElementById(\'workerRow_' + id + '\').remove()">✕</button>';
+  document.getElementById("workerList").appendChild(row);
+}
+
+function submitProcess() {
+  var deptId = document.getElementById("p_deptId").value;
+  var processId = document.getElementById("p_processId").value;
+  var rawMaterialId = document.getElementById("p_rawMaterialId").value;
+  var outputProductId = document.getElementById("p_outputProductId").value;
+  var beforeQty = document.getElementById("p_beforeQty").value;
+  var afterQty  = document.getElementById("p_afterQty").value;
+  if (!deptId || !processId || !rawMaterialId || !outputProductId || !beforeQty || !afterQty) {
+    showToast("必須項目を入力してください（使用する原料・加工後の商品も選択してください）", true); return;
+  }
+  var workers = [];
+  document.querySelectorAll("[id^='workerRow_']").forEach(function(row) {
+    var rid = row.id.replace("workerRow_","");
+    var empId = document.getElementById("w_emp_"+rid).value;
+    if (empId) workers.push({ employeeId: empId, minutes: document.getElementById("w_mins_"+rid).value||0, quantity: document.getElementById("w_qty_"+rid).value||0 });
+  });
+  var rawMaterial = (App.masters.products || []).find(function(p) { return p["商品ID"] === rawMaterialId; });
+  var outputProduct = (App.masters.products || []).find(function(p) { return p["商品ID"] === outputProductId; });
+  var btn = document.getElementById("p_submit");
+  btn.textContent = "登録中..."; btn.disabled = true;
+  callPost("saveProcess", {
+    workDate: document.getElementById("p_workDate").value,
+    lotNo: document.getElementById("p_lotNo").value,
+    deptId: deptId, processId: processId,
+    rawMaterialId: rawMaterialId,
+    rawMaterialName: rawMaterial ? rawMaterial["商品名"] : "",
+    outputProductId: outputProductId,
+    outputProductName: outputProduct ? outputProduct["商品名"] : "",
+    beforeQty: beforeQty, afterQty: afterQty,
+    unit: document.getElementById("p_unit").value,
+    destination: document.getElementById("p_destination").value,
+    startTime: document.getElementById("p_startTime").value,
+    endTime: document.getElementById("p_endTime").value,
+    totalMinutes: document.getElementById("p_totalMinutes").value,
+    memo: document.getElementById("p_memo").value,
+    workers: workers
+  }).then(function(res) {
+    btn.textContent = "✅ 工程実績を登録"; btn.disabled = false;
+    if (res.success) { showToast("工程実績を登録しました"); navigate("process"); }
+    else showToast("エラー: " + res.message, true);
+  });
+}
+
+// 人別分析（簡易版）
+function renderPersonAnalysis() {
+  var main = document.getElementById("mainContent");
+  main.innerHTML = '<div class="card"><div class="card-body"><div class="alert alert-low">📊 人別分析はデータが蓄積されると表示されます。</div></div></div>';
+  return Promise.resolve();
+}
+
+// ============================================================
+// マスタ管理画面
+// ============================================================
+function renderMaster() {
+  var main = document.getElementById("mainContent");
+  main.innerHTML =
+    '<div class="tabs" id="masterTabs">' +
+      '<button class="tab-btn active" onclick="switchMasterTab(\'product\', this)">🌿 商品</button>' +
+      '<button class="tab-btn" onclick="switchMasterTab(\'partner\', this)">🤝 取引先</button>' +
+      '<button class="tab-btn" onclick="switchMasterTab(\'employee\', this)">👤 従業員</button>' +
+      '<button class="tab-btn" onclick="switchMasterTab(\'account\', this)">🏦 口座</button>' +
+      '<button class="tab-btn" onclick="switchMasterTab(\'process\', this)">⚙️ 工程</button>' +
+      '<button class="tab-btn" onclick="switchMasterTab(\'flavor\', this)">🍡 フレーバー</button>' +
+    '</div>' +
+    '<div id="masterContent"></div>';
+  switchMasterTab("product", document.querySelector(".tab-btn.active"));
+  return Promise.resolve();
+}
+
+function switchMasterTab(type, btn) {
+  document.querySelectorAll("#masterTabs .tab-btn").forEach(function(b) { b.classList.remove("active"); });
+  btn.classList.add("active");
+  var loaders = {
+    product:  loadProductMaster,
+    partner:  loadPartnerMaster,
+    employee: loadEmployeeMaster,
+    account:  loadAccountMaster,
+    process:  loadProcessMaster,
+    flavor:   loadFlavorMaster,
+  };
+  loaders[type]();
+}
+
+// ============================================================
+// 商品マスタ
+// ============================================================
+function loadProductMaster() {
+  var el = document.getElementById("masterContent");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  callGet("getProducts").then(function(res) {
+    var products = res.success ? res.data : [];
+    var rows = products.length === 0
+      ? '<tr><td colspan="7" style="text-align:center;color:var(--text-light)">商品が登録されていません</td></tr>'
+      : products.map(function(p) {
+          return '<tr>' +
+            '<td>' + p["商品ID"] + '</td>' +
+            '<td><span class="badge badge-green">' + (p["カテゴリ"] || "-") + '</span></td>' +
+            '<td><strong>' + p["商品名"] + '</strong></td>' +
+            '<td>' + (p["内容量"] ? p["内容量"] + (p["単位"] || "") : "-") + '</td>' +
+            '<td style="text-align:right">' + (p["標準販売単価"] ? "¥" + Number(p["標準販売単価"]).toLocaleString() : "-") + '</td>' +
+            '<td>' + (String(p["在庫管理対象"]) === "1" ? "✅" : "❌") + '</td>' +
+            '<td><button class="btn btn-secondary btn-sm" onclick="editProduct(' + JSON.stringify(p).replace(/"/g, "&quot;") + ')">編集</button></td>' +
+          '</tr>';
+        }).join("");
+
+    el.innerHTML =
+      '<div class="card">' +
+        '<div class="card-header">' +
+          '<span class="card-title">商品マスタ</span>' +
+          '<button class="btn btn-primary btn-sm" onclick="openProductModal(null)">＋ 商品を追加</button>' +
+        '</div>' +
+        '<div class="card-body">' +
+          '<div class="table-wrap">' +
+            '<table class="data-table">' +
+              '<thead><tr><th>ID</th><th>カテゴリ</th><th>商品名</th><th>内容量</th><th>標準単価</th><th>在庫管理</th><th></th></tr></thead>' +
+              '<tbody>' + rows + '</tbody>' +
+            '</table>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  });
+}
+
+function openProductModal(p) {
+  var depts = App.masters.departments || [];
+  var isEdit = p !== null;
+  var categories = ["れんこん加工品", "チップス", "フレーバーパウチ", "青果加工品", "原料", "その他"];
+  var catOptions = categories.map(function(c) {
+    return '<option value="' + c + '"' + (p && p["カテゴリ"] === c ? " selected" : "") + '>' + c + '</option>';
+  }).join("");
+  var flavorOptions = ["", "うすしお", "のり塩", "コンソメ", "梅", "その他"].map(function(f) {
+    return '<option value="' + f + '"' + (p && p["フレーバー"] === f ? " selected" : "") + '>' + (f || "なし") + '</option>';
+  }).join("");
+
+  showModal(
+    (isEdit ? "商品を編集" : "商品を追加"),
+    '<div class="form-grid">' +
+      '<div class="form-group">' +
+        '<label class="form-label">カテゴリ<span class="req">*</span></label>' +
+        '<select class="form-control" id="m_cat">' + catOptions + '</select>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">商品名<span class="req">*</span></label>' +
+        '<input type="text" class="form-control" id="m_name" value="' + (p ? p["商品名"] : "") + '" placeholder="れんこんチップス">' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">フレーバー</label>' +
+        '<select class="form-control" id="m_flavor">' + flavorOptions + '</select>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">内容量</label>' +
+        '<input type="number" class="form-control" id="m_capacity" value="' + (p ? p["内容量"] : "") + '" placeholder="11">' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">単位</label>' +
+        '<select class="form-control" id="m_unit">' +
+          ['g','kg','袋','個','本','枚'].map(function(u) { return '<option' + (p && p["単位"] === u ? " selected" : "") + '>' + u + '</option>'; }).join("") +
+        '</select>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">標準販売単価</label>' +
+        '<input type="number" class="form-control" id="m_sellPrice" value="' + (p ? p["標準販売単価"] : "") + '" placeholder="300">' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">標準原価</label>' +
+        '<input type="number" class="form-control" id="m_cost" value="' + (p ? p["標準原価"] : "") + '" placeholder="150">' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">部門</label>' +
+        '<select class="form-control" id="m_deptId">' +
+          '<option value="">選択してください</option>' +
+          makeOptions(depts, "部門ID", "部門名", p ? p["部門ID"] : "") +
+        '</select>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">在庫管理対象</label>' +
+        '<select class="form-control" id="m_manageInv">' +
+          '<option value="1"' + (p && String(p["在庫管理対象"]) === "1" ? " selected" : "") + '>する</option>' +
+          '<option value="0"' + (p && String(p["在庫管理対象"]) === "0" ? " selected" : "") + '>しない</option>' +
+        '</select>' +
+      '</div>' +
+    '</div>',
+    function() {
+      var data = {
+        id:             isEdit ? p["商品ID"] : null,
+        category:       document.getElementById("m_cat").value,
+        name:           document.getElementById("m_name").value,
+        flavor:         document.getElementById("m_flavor").value,
+        capacity:       document.getElementById("m_capacity").value,
+        unit:           document.getElementById("m_unit").value,
+        sellPrice:      document.getElementById("m_sellPrice").value,
+        cost:           document.getElementById("m_cost").value,
+        deptId:         document.getElementById("m_deptId").value,
+        manageInventory: document.getElementById("m_manageInv").value,
+      };
+      if (!data.name) { showToast("商品名を入力してください", true); return; }
+      callPost("saveMaster", { masterType: "product", data: data }).then(function(res) {
+        if (res.success) {
+          showToast(isEdit ? "商品を更新しました" : "商品を追加しました");
+          closeModal();
+          loadMasters().then(function() { loadProductMaster(); });
+        } else {
+          showToast("エラー: " + res.message, true);
+        }
+      });
+    }
+  );
+}
+
+function editProduct(p) { openProductModal(p); }
+
+// ============================================================
+// 取引先マスタ
+// ============================================================
+function loadPartnerMaster() {
+  var el = document.getElementById("masterContent");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  callGet("getPartners").then(function(res) {
+    var partners = res.success ? res.data : [];
+    var typeColors = { "仕入先":"badge-blue", "販売先":"badge-green", "委託先":"badge-yellow", "外注先":"badge-red", "その他":"badge-gray" };
+    var rows = partners.length === 0
+      ? '<tr><td colspan="5" style="text-align:center;color:var(--text-light)">取引先が登録されていません</td></tr>'
+      : partners.map(function(p) {
+          return '<tr>' +
+            '<td><strong>' + p["取引先名"] + '</strong></td>' +
+            '<td><span class="badge ' + (typeColors[p["区分"]] || "badge-gray") + '">' + (p["区分"] || "-") + '</span></td>' +
+            '<td>' + (p["入金サイト(日)"] ? p["入金サイト(日)"] + "日" : "-") + '</td>' +
+            '<td>' + (p["支払サイト(日)"] ? p["支払サイト(日)"] + "日" : "-") + '</td>' +
+            '<td><button class="btn btn-secondary btn-sm" onclick="editPartner(' + JSON.stringify(p).replace(/"/g, "&quot;") + ')">編集</button></td>' +
+          '</tr>';
+        }).join("");
+
+    el.innerHTML =
+      '<div class="card">' +
+        '<div class="card-header">' +
+          '<span class="card-title">取引先マスタ</span>' +
+          '<button class="btn btn-primary btn-sm" onclick="openPartnerModal(null)">＋ 取引先を追加</button>' +
+        '</div>' +
+        '<div class="card-body">' +
+          '<div class="table-wrap">' +
+            '<table class="data-table">' +
+              '<thead><tr><th>取引先名</th><th>区分</th><th>入金サイト</th><th>支払サイト</th><th></th></tr></thead>' +
+              '<tbody>' + rows + '</tbody>' +
+            '</table>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  });
+}
+
+function openPartnerModal(p) {
+  var accounts = App.masters.accounts || [];
+  var isEdit = p !== null;
+  var types = ["仕入先", "販売先", "委託先", "外注先", "その他"];
+  var typeOptions = types.map(function(t) {
+    return '<option value="' + t + '"' + (p && p["区分"] === t ? " selected" : "") + '>' + t + '</option>';
+  }).join("");
+
+  showModal(
+    (isEdit ? "取引先を編集" : "取引先を追加"),
+    '<div class="form-grid">' +
+      '<div class="form-group">' +
+        '<label class="form-label">取引先名<span class="req">*</span></label>' +
+        '<input type="text" class="form-control" id="mp_name" value="' + (p ? p["取引先名"] : "") + '">' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">区分<span class="req">*</span></label>' +
+        '<select class="form-control" id="mp_type">' + typeOptions + '</select>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">入金サイト（日）</label>' +
+        '<input type="number" class="form-control" id="mp_collectSite" value="' + (p ? p["入金サイト(日)"] : "") + '" placeholder="30">' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">支払サイト（日）</label>' +
+        '<input type="number" class="form-control" id="mp_paySite" value="' + (p ? p["支払サイト(日)"] : "") + '" placeholder="30">' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">既定口座</label>' +
+        '<select class="form-control" id="mp_account">' +
+          '<option value="">選択してください</option>' +
+          makeOptions(accounts, "口座ID", "口座名", p ? p["既定口座ID"] : "") +
+        '</select>' +
+      '</div>' +
+      '<div class="form-group full">' +
+        '<label class="form-label">メモ</label>' +
+        '<textarea class="form-control" id="mp_memo" rows="2">' + (p ? p["メモ"] : "") + '</textarea>' +
+      '</div>' +
+    '</div>',
+    function() {
+      var data = {
+        id:          isEdit ? p["取引先ID"] : null,
+        name:        document.getElementById("mp_name").value,
+        type:        document.getElementById("mp_type").value,
+        collectSite: document.getElementById("mp_collectSite").value,
+        paySite:     document.getElementById("mp_paySite").value,
+        accountId:   document.getElementById("mp_account").value,
+        memo:        document.getElementById("mp_memo").value,
+      };
+      if (!data.name) { showToast("取引先名を入力してください", true); return; }
+      callPost("saveMaster", { masterType: "partner", data: data }).then(function(res) {
+        if (res.success) {
+          showToast(isEdit ? "取引先を更新しました" : "取引先を追加しました");
+          closeModal();
+          loadMasters().then(function() { loadPartnerMaster(); });
+        } else {
+          showToast("エラー: " + res.message, true);
+        }
+      });
+    }
+  );
+}
+
+function editPartner(p) { openPartnerModal(p); }
+
+// ============================================================
+// 従業員マスタ
+// ============================================================
+function loadEmployeeMaster() {
+  var el = document.getElementById("masterContent");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  callGet("getEmployees").then(function(res) {
+    var employees = res.success ? res.data : [];
+    var rows = employees.length === 0
+      ? '<tr><td colspan="4" style="text-align:center;color:var(--text-light)">従業員が登録されていません</td></tr>'
+      : employees.map(function(e) {
+          return '<tr>' +
+            '<td><strong>' + e["氏名"] + '</strong></td>' +
+            '<td style="text-align:right">¥' + Number(e["時給"] || 0).toLocaleString() + '/h</td>' +
+            '<td>' + (e["所属区分"] || "-") + '</td>' +
+            '<td><button class="btn btn-secondary btn-sm" onclick="editEmployee(' + JSON.stringify(e).replace(/"/g, "&quot;") + ')">編集</button></td>' +
+          '</tr>';
+        }).join("");
+
+    el.innerHTML =
+      '<div class="card">' +
+        '<div class="card-header">' +
+          '<span class="card-title">従業員マスタ</span>' +
+          '<button class="btn btn-primary btn-sm" onclick="openEmployeeModal(null)">＋ 従業員を追加</button>' +
+        '</div>' +
+        '<div class="card-body">' +
+          '<div class="table-wrap">' +
+            '<table class="data-table">' +
+              '<thead><tr><th>氏名</th><th>時給</th><th>所属区分</th><th></th></tr></thead>' +
+              '<tbody>' + rows + '</tbody>' +
+            '</table>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  });
+}
+
+function openEmployeeModal(e) {
+  var isEdit = e !== null;
+  var deptTypes = ["製造", "加工", "販売", "事務", "パート", "その他"];
+  var deptOptions = deptTypes.map(function(d) {
+    return '<option value="' + d + '"' + (e && e["所属区分"] === d ? " selected" : "") + '>' + d + '</option>';
+  }).join("");
+
+  showModal(
+    (isEdit ? "従業員を編集" : "従業員を追加"),
+    '<div class="form-grid">' +
+      '<div class="form-group">' +
+        '<label class="form-label">氏名<span class="req">*</span></label>' +
+        '<input type="text" class="form-control" id="me_name" value="' + (e ? e["氏名"] : "") + '" placeholder="田中 太郎">' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">時給（円）</label>' +
+        '<input type="number" class="form-control" id="me_wage" value="' + (e ? e["時給"] : "") + '" placeholder="1000">' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">所属区分</label>' +
+        '<select class="form-control" id="me_deptType">' + deptOptions + '</select>' +
+      '</div>' +
+    '</div>',
+    function() {
+      var data = {
+        id:       isEdit ? e["従業員ID"] : null,
+        name:     document.getElementById("me_name").value,
+        hourlyWage: document.getElementById("me_wage").value,
+        deptType: document.getElementById("me_deptType").value,
+      };
+      if (!data.name) { showToast("氏名を入力してください", true); return; }
+      callPost("saveMaster", { masterType: "employee", data: data }).then(function(res) {
+        if (res.success) {
+          showToast(isEdit ? "従業員を更新しました" : "従業員を追加しました");
+          closeModal();
+          loadMasters().then(function() { loadEmployeeMaster(); });
+        } else {
+          showToast("エラー: " + res.message, true);
+        }
+      });
+    }
+  );
+}
+
+function editEmployee(e) { openEmployeeModal(e); }
+
+// ============================================================
+// 口座マスタ
+// ============================================================
+function loadAccountMaster() {
+  var el = document.getElementById("masterContent");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  callGet("getAccounts").then(function(res) {
+    var accounts = res.success ? res.data : [];
+    var rows = accounts.length === 0
+      ? '<tr><td colspan="4" style="text-align:center;color:var(--text-light)">口座が登録されていません</td></tr>'
+      : accounts.map(function(a) {
+          return '<tr>' +
+            '<td><strong>' + a["口座名"] + '</strong></td>' +
+            '<td>' + (a["種別"] || "-") + '</td>' +
+            '<td style="text-align:right">¥' + Number(a["初期残高"] || 0).toLocaleString() + '</td>' +
+            '<td><button class="btn btn-secondary btn-sm" onclick="editAccount(' + JSON.stringify(a).replace(/"/g, "&quot;") + ')">編集</button></td>' +
+          '</tr>';
+        }).join("");
+
+    el.innerHTML =
+      '<div class="card">' +
+        '<div class="card-header">' +
+          '<span class="card-title">口座マスタ</span>' +
+          '<button class="btn btn-primary btn-sm" onclick="openAccountModal(null)">＋ 口座を追加</button>' +
+        '</div>' +
+        '<div class="card-body">' +
+          '<div class="table-wrap">' +
+            '<table class="data-table">' +
+              '<thead><tr><th>口座名</th><th>種別</th><th>初期残高</th><th></th></tr></thead>' +
+              '<tbody>' + rows + '</tbody>' +
+            '</table>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  });
+}
+
+function openAccountModal(a) {
+  var isEdit = a !== null;
+  var types = ["銀行口座", "現金", "その他"];
+  var typeOptions = types.map(function(t) {
+    return '<option value="' + t + '"' + (a && a["種別"] === t ? " selected" : "") + '>' + t + '</option>';
+  }).join("");
+
+  showModal(
+    (isEdit ? "口座を編集" : "口座を追加"),
+    '<div class="form-grid">' +
+      '<div class="form-group">' +
+        '<label class="form-label">口座名<span class="req">*</span></label>' +
+        '<input type="text" class="form-control" id="ma_name" value="' + (a ? a["口座名"] : "") + '" placeholder="〇〇銀行">' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">種別</label>' +
+        '<select class="form-control" id="ma_type">' + typeOptions + '</select>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label class="form-label">初期残高（円）</label>' +
+        '<input type="number" class="form-control" id="ma_balance" value="' + (a ? a["初期残高"] : "0") + '">' +
+      '</div>' +
+    '</div>',
+    function() {
+      var data = {
+        id:          isEdit ? a["口座ID"] : null,
+        name:        document.getElementById("ma_name").value,
+        type:        document.getElementById("ma_type").value,
+        initBalance: document.getElementById("ma_balance").value,
+      };
+      if (!data.name) { showToast("口座名を入力してください", true); return; }
+      callPost("saveMaster", { masterType: "account", data: data }).then(function(res) {
+        if (res.success) {
+          showToast(isEdit ? "口座を更新しました" : "口座を追加しました");
+          closeModal();
+          loadMasters().then(function() { loadAccountMaster(); });
+        } else {
+          showToast("エラー: " + res.message, true);
+        }
+      });
+    }
+  );
+}
+
+function editAccount(a) { openAccountModal(a); }
+
+// ============================================================
+// 工程マスタ
+// ============================================================
+function loadProcessMaster() {
+  var el = document.getElementById("masterContent");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  callGet("getProcesses").then(function(res) {
+    var processes = res.success ? res.data : [];
+    var depts = App.masters.departments || [];
+    var rows = processes.length === 0
+      ? '<tr><td colspan="4" style="text-align:center;color:var(--text-light)">工程が登録されていません</td></tr>'
+      : processes.map(function(p) {
+          var dept = depts.find(function(d) { return d["部門ID"] === p["部門ID"]; });
+          return '<tr>' +
+            '<td><strong>' + p["工程名"] + '</strong></td>' +
+            '<td>' + (dept ? dept["部門名"] : "-") + '</td>' +
+            '<td style="text-align:right">' + fmt(p["標準時間(分)"]) + '分</td>' +
+            '<td><button class="btn btn-secondary btn-sm" onclick="editProcess(' + JSON.stringify(p).replace(/"/g, "&quot;") + ')">編集</button></td>' +
+          '</tr>';
+        }).join("");
+
+    el.innerHTML =
+      '<div class="card">' +
+        '<div class="card-header">' +
+          '<span class="card-title">工程マスタ</span>' +
+          '<button class="btn btn-primary btn-sm" onclick="openProcessModal(null)">＋ 工程を追加</button>' +
+        '</div>' +
+        '<div class="card-body">' +
+          '<div class="table-wrap">' +
+            '<table class="data-table">' +
+              '<thead><tr><th>工程名</th><th>部門</th><th>標準時間</th><th></th></tr></thead>' +
+              '<tbody>' + rows + '</tbody>' +
+            '</table>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  });
+}
+
+function openProcessModal(p) {
+  var depts = App.masters.departments || [];
+  var isEdit = p !== null;
+
+  showModal(
+    (isEdit ? "工程を編集" : "工程を追加"),
+    '<div class="form-grid">' +
+      '<div class="form-group"><label class="form-label">工程名<span class="req">*</span></label>' +
+        '<input type="text" class="form-control" id="mpr_name" value="' + (p ? p["工程名"] : "") + '" placeholder="洗浄"></div>' +
+      '<div class="form-group"><label class="form-label">部門</label>' +
+        '<select class="form-control" id="mpr_deptId"><option value="">選択してください</option>' +
+        makeOptions(depts, "部門ID", "部門名", p ? p["部門ID"] : "") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">標準時間（分）</label>' +
+        '<input type="number" class="form-control" id="mpr_stdTime" value="' + (p ? p["標準時間(分)"] : "") + '" placeholder="30"></div>' +
+    '</div>',
+    function() {
+      var data = {
+        id:      isEdit ? p["工程ID"] : null,
+        name:    document.getElementById("mpr_name").value,
+        deptId:  document.getElementById("mpr_deptId").value,
+        stdTime: document.getElementById("mpr_stdTime").value,
+      };
+      if (!data.name) { showToast("工程名を入力してください", true); return; }
+      callPost("saveMaster", { masterType: "process", data: data }).then(function(res) {
+        if (res.success) {
+          showToast(isEdit ? "工程を更新しました" : "工程を追加しました");
+          closeModal();
+          loadMasters().then(function() { loadProcessMaster(); });
+        } else {
+          showToast("エラー: " + res.message, true);
+        }
+      });
+    }
+  );
+}
+
+function editProcess(p) { openProcessModal(p); }
+
+// ============================================================
+// フレーバーマスタ
+// ============================================================
+function loadFlavorMaster() {
+  var el = document.getElementById("masterContent");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  callGet("getFlavors").then(function(res) {
+    var flavors = res.success ? res.data : [];
+    var rows = flavors.length === 0
+      ? '<tr><td colspan="2" style="text-align:center;color:var(--text-light)">フレーバーが登録されていません</td></tr>'
+      : flavors.map(function(f) {
+          return '<tr>' +
+            '<td><strong>' + f["フレーバー名"] + '</strong></td>' +
+            '<td><button class="btn btn-secondary btn-sm" onclick="editFlavor(' + JSON.stringify(f).replace(/"/g, "&quot;") + ')">編集</button></td>' +
+          '</tr>';
+        }).join("");
+
+    el.innerHTML =
+      '<div class="card">' +
+        '<div class="card-header">' +
+          '<span class="card-title">フレーバーマスタ</span>' +
+          '<button class="btn btn-primary btn-sm" onclick="openFlavorModal(null)">＋ フレーバーを追加</button>' +
+        '</div>' +
+        '<div class="card-body">' +
+          '<div class="table-wrap">' +
+            '<table class="data-table">' +
+              '<thead><tr><th>フレーバー名</th><th></th></tr></thead>' +
+              '<tbody>' + rows + '</tbody>' +
+            '</table>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  });
+}
+
+function openFlavorModal(f) {
+  var isEdit = f !== null;
+  showModal(
+    (isEdit ? "フレーバーを編集" : "フレーバーを追加"),
+    '<div class="form-grid">' +
+      '<div class="form-group full"><label class="form-label">フレーバー名<span class="req">*</span></label>' +
+        '<input type="text" class="form-control" id="mfl_name" value="' + (f ? f["フレーバー名"] : "") + '" placeholder="うすしお"></div>' +
+    '</div>',
+    function() {
+      var data = {
+        id:   isEdit ? f["フレーバーID"] : null,
+        name: document.getElementById("mfl_name").value,
+      };
+      if (!data.name) { showToast("フレーバー名を入力してください", true); return; }
+      callPost("saveMaster", { masterType: "flavor", data: data }).then(function(res) {
+        if (res.success) {
+          showToast(isEdit ? "フレーバーを更新しました" : "フレーバーを追加しました");
+          closeModal();
+          loadMasters().then(function() { loadFlavorMaster(); });
+        } else {
+          showToast("エラー: " + res.message, true);
+        }
+      });
+    }
+  );
+}
+
+function editFlavor(f) { openFlavorModal(f); }
+
+// ============================================================
+// モーダル共通処理
+// ============================================================
+function showModal(title, bodyHtml, onSave) {
+  document.getElementById("modalContent").innerHTML =
+    '<div style="padding:20px;">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">' +
+        '<h2 style="font-size:16px;font-weight:700;">' + title + '</h2>' +
+        '<button onclick="closeModal()" style="font-size:20px;color:var(--text-light);">✕</button>' +
+      '</div>' +
+      bodyHtml +
+      '<div class="form-actions">' +
+        '<button class="btn btn-secondary" onclick="closeModal()">キャンセル</button>' +
+        '<button class="btn btn-primary" id="modalSaveBtn">保存</button>' +
+      '</div>' +
+    '</div>';
+  document.getElementById("modal").style.display = "flex";
+  document.getElementById("modalSaveBtn").onclick = onSave;
+}
+
+function closeModal() {
+  document.getElementById("modal").style.display = "none";
+}
+
+// モーダル外クリックで閉じる
+document.addEventListener("DOMContentLoaded", function() {
+  document.getElementById("modal").addEventListener("click", function(e) {
+    if (e.target === this) closeModal();
+  });
+});
+
+// ============================================================
+// 製造入力画面（端数チップス管理付き）
+// ============================================================
+function renderProduction() {
+  var main = document.getElementById("mainContent");
+  var products = (App.masters.products || []).filter(function(p) { return p["カテゴリ"] === "チップス"; });
+
+  main.innerHTML =
+    '<div class="card"><div class="card-header"><span class="card-title">🏭 製造入力</span></div><div class="card-body">' +
+    '<div class="form-grid">' +
+      '<div class="form-group"><label class="form-label">製造日<span class="req">*</span></label><input type="date" class="form-control" id="pd_date" value="' + today() + '"></div>' +
+      '<div class="form-group"><label class="form-label">ロット番号</label><input type="text" class="form-control" id="pd_lotNo" placeholder="R-001"></div>' +
+      '<div class="form-group"><label class="form-label">商品<span class="req">*</span></label><select class="form-control" id="pd_productId" onchange="checkPrevFraction()"><option value="">選択してください</option>' + makeOptions(products,"商品ID","商品名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">フレーバー</label><select class="form-control" id="pd_flavor"><option value="">なし（端数管理対象）</option><option>うすしお</option><option>のり塩</option><option>コンソメ</option><option>梅</option><option>その他</option></select></div>' +
+      '<div class="form-group"><label class="form-label">使用原料数量(g)<span class="req">*</span></label><input type="number" class="form-control" id="pd_usedQty" placeholder="500" oninput="calcProductionResult()"></div>' +
+      '<div class="form-group"><label class="form-label">完成数量（袋）<span class="req">*</span></label><input type="number" class="form-control" id="pd_completedQty" placeholder="45" oninput="calcProductionResult()"></div>' +
+      '<div class="form-group"><label class="form-label">不良数量（袋）</label><input type="number" class="form-control" id="pd_defectQty" value="0"></div>' +
+      '<div class="form-group"><label class="form-label">廃棄数量（袋）</label><input type="number" class="form-control" id="pd_wasteQty" value="0"></div>' +
+      '<div class="form-group"><label class="form-label">作業時間（分）</label><input type="number" class="form-control" id="pd_workMinutes" placeholder="120"></div>' +
+      '<div class="form-group"><label class="form-label">作業人数</label><input type="number" class="form-control" id="pd_workerCount" value="1"></div>' +
+    '</div>' +
+    '<div id="prevFractionBox" style="display:none;margin-top:12px;padding:12px;background:var(--yellow-pale);border-radius:8px;border-left:4px solid var(--yellow);">' +
+      '<strong>前回端数：<span id="prevFractionAmount">0</span>g</strong> あります。今回の使用原料に加算して計算してください。' +
+    '</div>' +
+    '<div id="productionResult" style="display:none;margin-top:12px;display:grid;grid-template-columns:repeat(3,1fr);gap:12px;">' +
+      '<div style="background:var(--green-pale);padding:12px;border-radius:8px;text-align:center"><div style="font-size:11px;color:var(--text-light)">使用重量(完成分)</div><div id="res_usedForPackage" style="font-size:20px;font-weight:800;color:var(--green-dark)">-</div></div>' +
+      '<div style="background:var(--blue-pale);padding:12px;border-radius:8px;text-align:center"><div style="font-size:11px;color:var(--text-light)">今回端数(g)</div><div id="res_fraction" style="font-size:20px;font-weight:800;color:var(--blue)">-</div></div>' +
+      '<div style="background:var(--surface2);padding:12px;border-radius:8px;text-align:center"><div style="font-size:11px;color:var(--text-light)">袋あたり重量(g)</div><div id="res_perBag" style="font-size:20px;font-weight:800;color:var(--text)">-</div></div>' +
+    '</div>' +
+    '<div class="form-group full" style="margin-top:16px"><label class="form-label">メモ</label><textarea class="form-control" id="pd_memo" rows="2"></textarea></div>' +
+    '<div class="form-actions"><button class="btn btn-secondary" onclick="navigate(\'production\')">リセット</button><button class="btn btn-primary" id="pd_submit" onclick="submitProduction()">✅ 製造実績を登録</button></div>' +
+    '</div></div>';
+  return Promise.resolve();
+}
+
+function checkPrevFraction() {
+  var productId = document.getElementById("pd_productId").value;
+  var flavor = document.getElementById("pd_flavor").value;
+  if (!productId) return;
+  callGet("getPrevFraction", { productId: productId, flavor: flavor }).then(function(res) {
+    var box = document.getElementById("prevFractionBox");
+    if (res.success && res.data && Number(res.data.fraction) > 0) {
+      document.getElementById("prevFractionAmount").textContent = res.data.fraction;
+      box.style.display = "block";
+      box.setAttribute("data-fraction", res.data.fraction);
+    } else {
+      box.style.display = "none";
+      box.setAttribute("data-fraction", "0");
+    }
+  });
+}
+
+function calcProductionResult() {
+  var used = parseFloat(document.getElementById("pd_usedQty").value) || 0;
+  var completed = parseFloat(document.getElementById("pd_completedQty").value) || 0;
+  var product = (App.masters.products || []).find(function(p) { return p["商品ID"] === document.getElementById("pd_productId").value; });
+  var capacity = product ? Number(product["内容量"]) || 11 : 11;
+  var prevFraction = Number(document.getElementById("prevFractionBox").getAttribute("data-fraction") || 0);
+
+  var totalAvailable = used + prevFraction;
+  var usedForPackage = completed * capacity;
+  var fraction = totalAvailable - usedForPackage;
+
+  document.getElementById("productionResult").style.display = "grid";
+  document.getElementById("res_usedForPackage").textContent = usedForPackage + "g";
+  document.getElementById("res_fraction").textContent = (fraction >= 0 ? fraction : 0) + "g";
+  document.getElementById("res_perBag").textContent = capacity + "g";
+}
+
+function submitProduction() {
+  var productId = document.getElementById("pd_productId").value;
+  var usedQty = document.getElementById("pd_usedQty").value;
+  var completedQty = document.getElementById("pd_completedQty").value;
+  if (!productId || !usedQty || !completedQty) {
+    showToast("必須項目を入力してください", true); return;
+  }
+  var product = (App.masters.products || []).find(function(p) { return p["商品ID"] === productId; });
+  var prevFraction = Number(document.getElementById("prevFractionBox").getAttribute("data-fraction") || 0);
+  var btn = document.getElementById("pd_submit");
+  btn.textContent = "登録中..."; btn.disabled = true;
+  callPost("saveProduction", {
+    productionDate: document.getElementById("pd_date").value,
+    lotNo: document.getElementById("pd_lotNo").value,
+    productId: productId,
+    productName: product ? product["商品名"] : "",
+    flavor: document.getElementById("pd_flavor").value,
+    usedQty: usedQty,
+    completedQty: completedQty,
+    defectQty: document.getElementById("pd_defectQty").value,
+    wasteQty: document.getElementById("pd_wasteQty").value,
+    workMinutes: document.getElementById("pd_workMinutes").value,
+    workerCount: document.getElementById("pd_workerCount").value,
+    prevFraction: prevFraction,
+    unit: "g",
+    deptId: "DEPT002",
+    memo: document.getElementById("pd_memo").value
+  }).then(function(res) {
+    btn.textContent = "✅ 製造実績を登録"; btn.disabled = false;
+    if (res.success) { showToast("製造実績を登録しました"); navigate("production"); }
+    else showToast("エラー: " + res.message, true);
+  });
+}
+
+// ============================================================
+// 委託販売管理画面
+// ============================================================
+function renderConsignment() {
+  var main = document.getElementById("mainContent");
+  main.innerHTML =
+    '<div class="tabs" id="consignTabs">' +
+      '<button class="tab-btn active" onclick="switchConsignTab(\'ship\', this)">📦 委託出荷</button>' +
+      '<button class="tab-btn" onclick="switchConsignTab(\'report\', this)">📋 販売報告</button>' +
+    '</div>' +
+    '<div id="consignContent"></div>';
+  loadConsignShipForm();
+  return Promise.resolve();
+}
+
+function switchConsignTab(type, btn) {
+  document.querySelectorAll("#consignTabs .tab-btn").forEach(function(b) { b.classList.remove("active"); });
+  btn.classList.add("active");
+  if (type === "ship") loadConsignShipForm();
+  else loadConsignReportForm();
+}
+
+function loadConsignShipForm() {
+  var el = document.getElementById("consignContent");
+  var consignees = (App.masters.partners || []).filter(function(p) { return p["区分"] === "委託先"; });
+  var products = App.masters.products || [];
+  el.innerHTML =
+    '<div class="card"><div class="card-header"><span class="card-title">委託出荷入力</span></div><div class="card-body">' +
+    '<div class="form-grid">' +
+      '<div class="form-group"><label class="form-label">出荷日<span class="req">*</span></label><input type="date" class="form-control" id="cs_date" value="' + today() + '"></div>' +
+      '<div class="form-group"><label class="form-label">委託先<span class="req">*</span></label><select class="form-control" id="cs_consigneeId"><option value="">選択してください</option>' + makeOptions(consignees,"取引先ID","取引先名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">商品<span class="req">*</span></label><select class="form-control" id="cs_productId"><option value="">選択してください</option>' + makeOptions(products,"商品ID","商品名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">フレーバー</label><select class="form-control" id="cs_flavor"><option value="">なし</option><option>うすしお</option><option>のり塩</option><option>コンソメ</option><option>梅</option><option>その他</option></select></div>' +
+      '<div class="form-group"><label class="form-label">数量<span class="req">*</span></label><input type="number" class="form-control" id="cs_qty" placeholder="50"></div>' +
+      '<div class="form-group"><label class="form-label">単位</label><select class="form-control" id="cs_unit"><option value="袋">袋</option><option value="個">個</option></select></div>' +
+      '<div class="form-group full"><label class="form-label">メモ</label><textarea class="form-control" id="cs_memo" rows="2"></textarea></div>' +
+    '</div>' +
+    '<div class="form-actions"><button class="btn btn-primary" id="cs_submit" onclick="submitConsignShip()">✅ 委託出荷を登録</button></div>' +
+    '</div></div>';
+}
+
+function submitConsignShip() {
+  var consigneeId = document.getElementById("cs_consigneeId").value;
+  var productId = document.getElementById("cs_productId").value;
+  var qty = document.getElementById("cs_qty").value;
+  if (!consigneeId || !productId || !qty) { showToast("必須項目を入力してください", true); return; }
+  var product = (App.masters.products || []).find(function(p) { return p["商品ID"] === productId; });
+  var btn = document.getElementById("cs_submit");
+  btn.textContent = "登録中..."; btn.disabled = true;
+  callPost("saveConsignShip", {
+    shipDate: document.getElementById("cs_date").value,
+    consigneeId: consigneeId,
+    productId: productId,
+    productName: product ? product["商品名"] : "",
+    flavor: document.getElementById("cs_flavor").value,
+    quantity: qty,
+    unit: document.getElementById("cs_unit").value,
+    memo: document.getElementById("cs_memo").value
+  }).then(function(res) {
+    btn.textContent = "✅ 委託出荷を登録"; btn.disabled = false;
+    if (res.success) { showToast("委託出荷を登録しました"); loadConsignShipForm(); }
+    else showToast("エラー: " + res.message, true);
+  });
+}
+
+function loadConsignReportForm() {
+  var el = document.getElementById("consignContent");
+  var consignees = (App.masters.partners || []).filter(function(p) { return p["区分"] === "委託先"; });
+  var products = App.masters.products || [];
+  el.innerHTML =
+    '<div class="card"><div class="card-header"><span class="card-title">販売報告入力</span></div><div class="card-body">' +
+    '<div class="form-grid">' +
+      '<div class="form-group"><label class="form-label">報告日<span class="req">*</span></label><input type="date" class="form-control" id="cr_date" value="' + today() + '"></div>' +
+      '<div class="form-group"><label class="form-label">委託先<span class="req">*</span></label><select class="form-control" id="cr_consigneeId"><option value="">選択してください</option>' + makeOptions(consignees,"取引先ID","取引先名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">商品<span class="req">*</span></label><select class="form-control" id="cr_productId"><option value="">選択してください</option>' + makeOptions(products,"商品ID","商品名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">フレーバー</label><select class="form-control" id="cr_flavor"><option value="">なし</option><option>うすしお</option><option>のり塩</option><option>コンソメ</option><option>梅</option><option>その他</option></select></div>' +
+      '<div class="form-group"><label class="form-label">販売数量<span class="req">*</span></label><input type="number" class="form-control" id="cr_soldQty" placeholder="30"></div>' +
+      '<div class="form-group"><label class="form-label">販売金額<span class="req">*</span></label><input type="number" class="form-control" id="cr_soldAmount" placeholder="9000"></div>' +
+      '<div class="form-group"><label class="form-label">手数料</label><input type="number" class="form-control" id="cr_commission" placeholder="900" value="0"></div>' +
+      '<div class="form-group"><label class="form-label">返品数量</label><input type="number" class="form-control" id="cr_returnQty" value="0"></div>' +
+      '<div class="form-group"><label class="form-label">廃棄数量</label><input type="number" class="form-control" id="cr_wasteQty" value="0"></div>' +
+      '<div class="form-group"><label class="form-label">精算日</label><input type="date" class="form-control" id="cr_settlementDate"></div>' +
+      '<div class="form-group"><label class="form-label">入金予定日</label><input type="date" class="form-control" id="cr_recDate"></div>' +
+      '<div class="form-group full"><label class="form-label">メモ</label><textarea class="form-control" id="cr_memo" rows="2"></textarea></div>' +
+    '</div>' +
+    '<div class="form-actions"><button class="btn btn-primary" id="cr_submit" onclick="submitConsignReport()">✅ 販売報告を登録</button></div>' +
+    '</div></div>';
+}
+
+function submitConsignReport() {
+  var consigneeId = document.getElementById("cr_consigneeId").value;
+  var productId = document.getElementById("cr_productId").value;
+  var soldQty = document.getElementById("cr_soldQty").value;
+  var soldAmount = document.getElementById("cr_soldAmount").value;
+  if (!consigneeId || !productId || !soldQty || !soldAmount) { showToast("必須項目を入力してください", true); return; }
+  var consignee = (App.masters.partners || []).find(function(p) { return p["取引先ID"] === consigneeId; });
+  var btn = document.getElementById("cr_submit");
+  btn.textContent = "登録中..."; btn.disabled = true;
+  callPost("saveConsignReport", {
+    reportDate: document.getElementById("cr_date").value,
+    consigneeId: consigneeId,
+    consigneeName: consignee ? consignee["取引先名"] : "",
+    productId: productId,
+    flavor: document.getElementById("cr_flavor").value,
+    soldQty: soldQty,
+    soldAmount: soldAmount,
+    commission: document.getElementById("cr_commission").value,
+    returnQty: document.getElementById("cr_returnQty").value,
+    wasteQty: document.getElementById("cr_wasteQty").value,
+    settlementDate: document.getElementById("cr_settlementDate").value,
+    scheduledReceiveDate: document.getElementById("cr_recDate").value,
+    memo: document.getElementById("cr_memo").value
+  }).then(function(res) {
+    btn.textContent = "✅ 販売報告を登録"; btn.disabled = false;
+    if (res.success) { showToast("販売報告を登録しました"); loadConsignReportForm(); }
+    else showToast("エラー: " + res.message, true);
+  });
+}
+
+// ============================================================
+// 勤怠入力画面
+// ============================================================
+function renderAttendance() {
+  var main = document.getElementById("mainContent");
+  var employees = App.masters.employees || [];
+  var depts = App.masters.departments || [];
+  var processes = App.masters.processes || [];
+  main.innerHTML =
+    '<div class="card"><div class="card-header"><span class="card-title">🕐 勤怠入力</span></div><div class="card-body">' +
+    '<div class="alert alert-low" style="margin-bottom:16px">この勤怠記録は製造原価の計算のみに使用します。給与計算は行いません。</div>' +
+    '<div class="form-grid">' +
+      '<div class="form-group"><label class="form-label">日付<span class="req">*</span></label><input type="date" class="form-control" id="at_date" value="' + today() + '"></div>' +
+      '<div class="form-group"><label class="form-label">従業員<span class="req">*</span></label><select class="form-control" id="at_employeeId"><option value="">選択してください</option>' + makeOptions(employees,"従業員ID","氏名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">部門<span class="req">*</span></label><select class="form-control" id="at_deptId" onchange="filterAttProcesses()"><option value="">選択してください</option>' + makeOptions(depts,"部門ID","部門名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">工程</label><select class="form-control" id="at_processId"><option value="">部門を先に選択</option></select></div>' +
+      '<div class="form-group"><label class="form-label">作業時間（分）<span class="req">*</span></label><input type="number" class="form-control" id="at_minutes" placeholder="480"></div>' +
+    '</div>' +
+    '<div class="form-group full" style="margin-top:16px"><label class="form-label">メモ</label><textarea class="form-control" id="at_memo" rows="2"></textarea></div>' +
+    '<div class="form-actions"><button class="btn btn-secondary" onclick="navigate(\'attendance\')">リセット</button><button class="btn btn-primary" id="at_submit" onclick="submitAttendance()">✅ 勤怠を登録</button></div>' +
+    '</div></div>';
+  return Promise.resolve();
+}
+
+function filterAttProcesses() {
+  var deptId = document.getElementById("at_deptId").value;
+  var procs = (App.masters.processes || []).filter(function(p) { return p["部門ID"] === deptId; });
+  var sel = document.getElementById("at_processId");
+  sel.innerHTML = '<option value="">選択してください</option>' + makeOptions(procs,"工程ID","工程名");
+}
+
+function submitAttendance() {
+  var employeeId = document.getElementById("at_employeeId").value;
+  var deptId = document.getElementById("at_deptId").value;
+  var minutes = document.getElementById("at_minutes").value;
+  if (!employeeId || !deptId || !minutes) { showToast("必須項目を入力してください", true); return; }
+  var btn = document.getElementById("at_submit");
+  btn.textContent = "登録中..."; btn.disabled = true;
+  callPost("saveAttendance", {
+    workDate: document.getElementById("at_date").value,
+    employeeId: employeeId,
+    deptId: deptId,
+    processId: document.getElementById("at_processId").value,
+    workMinutes: minutes,
+    memo: document.getElementById("at_memo").value
+  }).then(function(res) {
+    btn.textContent = "✅ 勤怠を登録"; btn.disabled = false;
+    if (res.success) { showToast("勤怠を登録しました（労務費: ¥" + fmt(res.data.laborCost) + "）"); navigate("attendance"); }
+    else showToast("エラー: " + res.message, true);
+  });
+}
+
+// ============================================================
+// 在庫管理画面
+// ============================================================
+function renderInventory() {
+  var main = document.getElementById("mainContent");
+  main.innerHTML =
+    '<div class="tabs" id="inventoryTabs">' +
+      '<button class="tab-btn active" onclick="switchInventoryTab(\'list\', this)">📊 在庫一覧</button>' +
+      '<button class="tab-btn" onclick="switchInventoryTab(\'opening\', this)">🏁 期首在庫</button>' +
+      '<button class="tab-btn" onclick="switchInventoryTab(\'stocktake\', this)">📋 棚卸入力</button>' +
+    '</div>' +
+    '<div id="inventoryTabContent"></div>';
+  loadInventoryListTab();
+  return Promise.resolve();
+}
+
+function switchInventoryTab(type, btn) {
+  document.querySelectorAll("#inventoryTabs .tab-btn").forEach(function(b) { b.classList.remove("active"); });
+  btn.classList.add("active");
+  if (type === "list") loadInventoryListTab();
+  else if (type === "opening") loadOpeningStockForm();
+  else loadStocktakeForm();
+}
+
+function loadInventoryListTab() {
+  var el = document.getElementById("inventoryTabContent");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  callGet("getInventory", {}).then(function(res) {
+    var items = res.success ? res.data : [];
+    var typeFilters = ["全て", "原料在庫", "加工済在庫", "完成品在庫", "委託先在庫"];
+    var filterBtns = typeFilters.map(function(t) {
+      return '<button class="btn btn-secondary btn-sm" onclick="filterInventory(\'' + (t === "全て" ? "" : t) + '\')" style="margin-right:6px">' + t + '</button>';
+    }).join("");
+
+    var rows = items.length === 0
+      ? '<tr><td colspan="6" style="text-align:center;color:var(--text-light)">在庫データがありません</td></tr>'
+      : items.map(function(i) {
+          return '<tr>' +
+            '<td>' + (i["商品名"] || i["商品ID"]) + '</td>' +
+            '<td>' + (i["フレーバー"] || "-") + '</td>' +
+            '<td><span class="badge badge-blue">' + i["在庫区分"] + '</span></td>' +
+            '<td>' + (i["ロット番号"] || "-") + '</td>' +
+            '<td style="text-align:right"><strong>' + fmt(i["数量"]) + '</strong> ' + i["単位"] + '</td>' +
+            '<td>' + (i["委託先ID"] || "-") + '</td>' +
+          '</tr>';
+        }).join("");
+
+    el.innerHTML =
+      '<div class="card">' +
+        '<div class="card-header"><span class="card-title">📊 在庫一覧</span></div>' +
+        '<div class="card-body">' +
+          '<div style="margin-bottom:16px">' + filterBtns + '</div>' +
+          '<div class="table-wrap" id="inventoryTableWrap">' +
+            '<table class="data-table">' +
+              '<thead><tr><th>商品名</th><th>フレーバー</th><th>在庫区分</th><th>ロット</th><th>数量</th><th>委託先</th></tr></thead>' +
+              '<tbody>' + rows + '</tbody>' +
+            '</table>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    window._inventoryItems = items;
+  });
+}
+
+// ============================================================
+// 期首在庫入力
+// ============================================================
+function loadOpeningStockForm() {
+  var el = document.getElementById("inventoryTabContent");
+  var products = App.masters.products || [];
+  el.innerHTML =
+    '<div class="card"><div class="card-header"><span class="card-title">🏁 期首在庫入力</span></div><div class="card-body">' +
+    '<div class="alert alert-low" style="margin-bottom:16px">この機能は導入前から保有している在庫の「数量」だけを登録します。金額・原価には影響しません。</div>' +
+    '<div class="form-grid">' +
+      '<div class="form-group"><label class="form-label">商品<span class="req">*</span></label><select class="form-control" id="os_productId"><option value="">選択してください</option>' + makeOptions(products,"商品ID","商品名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">フレーバー</label><select class="form-control" id="os_flavor"><option value="">なし</option>' + makeOptions(App.masters.flavors || [],"フレーバー名","フレーバー名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">在庫区分<span class="req">*</span></label><select class="form-control" id="os_stockType"><option value="原料在庫">原料在庫</option><option value="加工済在庫">加工済在庫</option><option value="完成品在庫">完成品在庫</option></select></div>' +
+      '<div class="form-group"><label class="form-label">数量<span class="req">*</span></label><input type="number" class="form-control" id="os_qty" placeholder="100"></div>' +
+      '<div class="form-group"><label class="form-label">単位</label><select class="form-control" id="os_unit"><option value="g">g</option><option value="kg">kg</option><option value="袋">袋</option><option value="個">個</option></select></div>' +
+      '<div class="form-group"><label class="form-label">ロット番号（任意）</label><input type="text" class="form-control" id="os_lotNo" placeholder="未入力なら「期首在庫」として登録"></div>' +
+    '</div>' +
+    '<div class="form-actions"><button class="btn btn-primary" id="os_submit" onclick="submitOpeningStock()">✅ 期首在庫を登録</button></div>' +
+    '</div></div>';
+}
+
+function submitOpeningStock() {
+  var productId = document.getElementById("os_productId").value;
+  var qty = document.getElementById("os_qty").value;
+  if (!productId || !qty) { showToast("商品と数量を入力してください", true); return; }
+  var product = (App.masters.products || []).find(function(p) { return p["商品ID"] === productId; });
+  var btn = document.getElementById("os_submit");
+  btn.textContent = "登録中..."; btn.disabled = true;
+  callPost("saveOpeningStock", {
+    itemId: productId,
+    itemName: product ? product["商品名"] : "",
+    flavor: document.getElementById("os_flavor").value,
+    stockType: document.getElementById("os_stockType").value,
+    quantity: qty,
+    unit: document.getElementById("os_unit").value,
+    lotNo: document.getElementById("os_lotNo").value
+  }).then(function(res) {
+    btn.textContent = "✅ 期首在庫を登録"; btn.disabled = false;
+    if (res.success) { showToast("期首在庫を登録しました"); loadOpeningStockForm(); }
+    else showToast("エラー: " + res.message, true);
+  });
+}
+
+// ============================================================
+// 棚卸入力
+// ============================================================
+function loadStocktakeForm() {
+  var el = document.getElementById("inventoryTabContent");
+  var products = App.masters.products || [];
+  el.innerHTML =
+    '<div class="card" style="margin-bottom:16px"><div class="card-header"><span class="card-title">📋 棚卸入力</span></div><div class="card-body">' +
+    '<div class="form-grid">' +
+      '<div class="form-group"><label class="form-label">棚卸日<span class="req">*</span></label><input type="date" class="form-control" id="st_date" value="' + today() + '"></div>' +
+      '<div class="form-group"><label class="form-label">商品<span class="req">*</span></label><select class="form-control" id="st_productId" onchange="checkSystemStock()"><option value="">選択してください</option>' + makeOptions(products,"商品ID","商品名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">フレーバー</label><select class="form-control" id="st_flavor" onchange="checkSystemStock()"><option value="">なし</option>' + makeOptions(App.masters.flavors || [],"フレーバー名","フレーバー名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">在庫区分<span class="req">*</span></label><select class="form-control" id="st_stockType" onchange="checkSystemStock()"><option value="原料在庫">原料在庫</option><option value="加工済在庫">加工済在庫</option><option value="完成品在庫">完成品在庫</option></select></div>' +
+      '<div class="form-group"><label class="form-label">システム在庫数（参考）</label><input type="text" class="form-control" id="st_systemQty" readonly style="background:var(--surface2)"></div>' +
+      '<div class="form-group"><label class="form-label">実際数量<span class="req">*</span></label><input type="number" class="form-control" id="st_actualQty" placeholder="95"></div>' +
+      '<div class="form-group"><label class="form-label">単位</label><select class="form-control" id="st_unit"><option value="g">g</option><option value="kg">kg</option><option value="袋">袋</option><option value="個">個</option></select></div>' +
+      '<div class="form-group"><label class="form-label">区分</label><select class="form-control" id="st_severity"><option value="通常">通常（商品別損益の間接費に計上）</option><option value="著しい">著しい（部門別損益の棚卸減耗損に計上）</option></select></div>' +
+    '</div>' +
+    '<div class="form-group full" style="margin-top:16px"><label class="form-label">メモ</label><textarea class="form-control" id="st_memo" rows="2"></textarea></div>' +
+    '<div class="form-actions"><button class="btn btn-primary" id="st_submit" onclick="submitStocktake()">✅ 棚卸を登録</button></div>' +
+    '</div></div>' +
+    '<div id="stocktakeHistory"></div>';
+  loadStocktakeHistory();
+}
+
+function checkSystemStock() {
+  var productId = document.getElementById("st_productId").value;
+  var flavor = document.getElementById("st_flavor").value;
+  var stockType = document.getElementById("st_stockType").value;
+  if (!productId) return;
+  callGet("getInventory", { productId: productId }).then(function(res) {
+    var items = res.success ? res.data : [];
+    var filtered = items.filter(function(i) { return (i["フレーバー"]||"") === (flavor||"") && i["在庫区分"] === stockType; });
+    var total = filtered.reduce(function(sum, i) { return sum + (Number(i["数量"])||0); }, 0);
+    document.getElementById("st_systemQty").value = total;
+  });
+}
+
+function submitStocktake() {
+  var productId = document.getElementById("st_productId").value;
+  var actualQty = document.getElementById("st_actualQty").value;
+  if (!productId || actualQty === "") { showToast("商品と実際数量を入力してください", true); return; }
+  var product = (App.masters.products || []).find(function(p) { return p["商品ID"] === productId; });
+  var btn = document.getElementById("st_submit");
+  btn.textContent = "登録中..."; btn.disabled = true;
+  callPost("saveStocktake", {
+    stocktakeDate: document.getElementById("st_date").value,
+    itemId: productId,
+    itemName: product ? product["商品名"] : "",
+    flavor: document.getElementById("st_flavor").value,
+    stockType: document.getElementById("st_stockType").value,
+    actualQty: actualQty,
+    unit: document.getElementById("st_unit").value,
+    severity: document.getElementById("st_severity").value,
+    memo: document.getElementById("st_memo").value
+  }).then(function(res) {
+    btn.textContent = "✅ 棚卸を登録"; btn.disabled = false;
+    if (res.success) {
+      var diffMsg = res.data.diffQty !== 0 ? "（差異：" + res.data.diffQty + "、差異金額：" + fmtYen(res.data.diffAmount) + "）" : "（差異なし）";
+      showToast("棚卸を登録しました" + diffMsg);
+      loadStocktakeForm();
+    } else showToast("エラー: " + res.message, true);
+  });
+}
+
+function loadStocktakeHistory() {
+  var el = document.getElementById("stocktakeHistory");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  callGet("getStocktakeList").then(function(res) {
+    var items = res.success ? res.data : [];
+    var rows = items.length === 0
+      ? '<tr><td colspan="7" style="text-align:center;color:var(--text-light)">棚卸記録がありません</td></tr>'
+      : items.map(function(s) {
+          var diffClass = Number(s["差異数量"]) < 0 ? "num-negative" : (Number(s["差異数量"]) > 0 ? "num-positive" : "");
+          return '<tr>' +
+            '<td>' + s["棚卸日"] + '</td>' +
+            '<td>' + (s["商品ID"]) + (s["フレーバー"] ? "（" + s["フレーバー"] + "）" : "") + '</td>' +
+            '<td>' + s["在庫区分"] + '</td>' +
+            '<td style="text-align:right">' + fmt(s["システム在庫数"]) + '</td>' +
+            '<td style="text-align:right">' + fmt(s["実際数量"]) + '</td>' +
+            '<td style="text-align:right" class="' + diffClass + '">' + fmt(s["差異数量"]) + '</td>' +
+            '<td style="text-align:right">' + fmtYen(s["差異金額"]) + '</td>' +
+            '<td>' + (s["区分"] === "著しい" ? '<span class="badge badge-red">著しい</span>' : '<span class="badge badge-gray">通常</span>') + '</td>' +
+          '</tr>';
+        }).join("");
+
+    el.innerHTML =
+      '<div class="card"><div class="card-header"><span class="card-title">棚卸履歴</span></div><div class="card-body">' +
+      '<div class="table-wrap"><table class="data-table">' +
+        '<thead><tr><th>棚卸日</th><th>商品</th><th>在庫区分</th><th>システム在庫</th><th>実際数量</th><th>差異</th><th>差異金額</th><th>区分</th></tr></thead>' +
+        '<tbody>' + rows + '</tbody>' +
+      '</table></div></div></div>';
+  });
+}
+
+function filterInventory(type) {
+  var items = window._inventoryItems || [];
+  var filtered = type ? items.filter(function(i) { return i["在庫区分"] === type; }) : items;
+  var rows = filtered.length === 0
+    ? '<tr><td colspan="6" style="text-align:center;color:var(--text-light)">該当データがありません</td></tr>'
+    : filtered.map(function(i) {
+        return '<tr>' +
+          '<td>' + (i["商品名"] || i["商品ID"]) + '</td>' +
+          '<td>' + (i["フレーバー"] || "-") + '</td>' +
+          '<td><span class="badge badge-blue">' + i["在庫区分"] + '</span></td>' +
+          '<td>' + (i["ロット番号"] || "-") + '</td>' +
+          '<td style="text-align:right"><strong>' + fmt(i["数量"]) + '</strong> ' + i["単位"] + '</td>' +
+          '<td>' + (i["委託先ID"] || "-") + '</td>' +
+        '</tr>';
+      }).join("");
+  document.querySelector("#inventoryTableWrap tbody").innerHTML = rows;
+}
+
+// ============================================================
+// 売掛・買掛管理画面（統合）
+// ============================================================
+function renderReceivable() {
+  var main = document.getElementById("mainContent");
+  main.innerHTML =
+    '<div class="tabs" id="recPayTabs">' +
+      '<button class="tab-btn active" onclick="switchRecPayTab(\'receivable\', this)">📥 売掛</button>' +
+      '<button class="tab-btn" onclick="switchRecPayTab(\'payable\', this)">📤 買掛</button>' +
+    '</div>' +
+    '<div id="recPayContent"></div>';
+  loadReceivableTable();
+  return Promise.resolve();
+}
+
+function switchRecPayTab(type, btn) {
+  document.querySelectorAll("#recPayTabs .tab-btn").forEach(function(b) { b.classList.remove("active"); });
+  btn.classList.add("active");
+  if (type === "receivable") loadReceivableTable();
+  else loadPayableTable();
+}
+
+function loadReceivableTable() {
+  var el = document.getElementById("recPayContent");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  callGet("getReceivable").then(function(res) {
+    if (!res.success) { el.innerHTML = '<div class="alert alert-high">取得失敗</div>'; return; }
+    var noSchedule = res.data.noSchedule || [];
+    var scheduled  = res.data.scheduled  || [];
+
+    function buildRows(items) {
+      return items.length === 0
+        ? '<tr><td colspan="6" style="text-align:center;color:var(--text-light)">データがありません</td></tr>'
+        : items.map(function(r) {
+            return '<tr>' +
+              '<td>' + (r["販売日"] || "-") + '</td>' +
+              '<td>' + (r["取引先名"] || r["取引先ID"]) + '</td>' +
+              '<td style="text-align:right">' + fmtYen(r["請求額"]) + '</td>' +
+              '<td>' + (r["入金予定日"] || "-") + '</td>' +
+              '<td style="text-align:right">' + fmtYen(r["未回収額"]) + '</td>' +
+              '<td>' + statusBadge(r["状態"]) + '</td>' +
+            '</tr>';
+          }).join("");
+    }
+
+    el.innerHTML =
+      '<div class="card" style="margin-bottom:16px"><div class="card-header"><span class="card-title">📌 入金予定なし（未回収）</span></div><div class="card-body">' +
+      '<div class="table-wrap"><table class="data-table">' +
+        '<thead><tr><th>販売日</th><th>取引先</th><th>請求額</th><th>入金予定日</th><th>未回収額</th><th>状態</th></tr></thead>' +
+        '<tbody>' + buildRows(noSchedule) + '</tbody>' +
+      '</table></div></div></div>' +
+      '<div class="card"><div class="card-header"><span class="card-title">✅ 入金予定あり・回収済み</span></div><div class="card-body">' +
+      '<div class="table-wrap"><table class="data-table">' +
+        '<thead><tr><th>販売日</th><th>取引先</th><th>請求額</th><th>入金予定日</th><th>未回収額</th><th>状態</th></tr></thead>' +
+        '<tbody>' + buildRows(scheduled) + '</tbody>' +
+      '</table></div></div></div>';
+  });
+}
+
+function loadPayableTable() {
+  var el = document.getElementById("recPayContent");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  callGet("getPayable").then(function(res) {
+    if (!res.success) { el.innerHTML = '<div class="alert alert-high">取得失敗</div>'; return; }
+    var noSchedule = res.data.noSchedule || [];
+    var scheduled  = res.data.scheduled  || [];
+    window._payableItems = noSchedule;
+
+    var noScheduleRows = noSchedule.length === 0
+      ? '<tr><td colspan="8" style="text-align:center;color:var(--text-light)">データがありません</td></tr>'
+      : noSchedule.map(function(p) {
+          return '<tr>' +
+            '<td><input type="checkbox" class="payable-check" value="' + p["買掛ID"] + '" data-amount="' + (Number(p["未払額"])||0) + '" onchange="updatePayableSelection()"></td>' +
+            '<td>' + (p["仕入日"] || "-") + '</td>' +
+            '<td>' + (p["取引先名"] || p["取引先ID"]) + '</td>' +
+            '<td>' + (p["品目名"] || "-") + '</td>' +
+            '<td style="text-align:right">' + fmtYen(p["支払予定額"]) + '</td>' +
+            '<td style="text-align:right">' + fmtYen(p["未払額"]) + '</td>' +
+            '<td>' + statusBadge(p["状態"]) + '</td>' +
+            '<td>' + (Number(p["遅延日数"]) > 0 ? '<span style="color:var(--red)">' + p["遅延日数"] + '日</span>' : "-") + '</td>' +
+          '</tr>';
+        }).join("");
+
+    var scheduledRows = scheduled.length === 0
+      ? '<tr><td colspan="6" style="text-align:center;color:var(--text-light)">データがありません</td></tr>'
+      : scheduled.map(function(p) {
+          return '<tr>' +
+            '<td>' + (p["仕入日"] || "-") + '</td>' +
+            '<td>' + (p["取引先名"] || p["取引先ID"]) + '</td>' +
+            '<td>' + (p["品目名"] || "-") + '</td>' +
+            '<td style="text-align:right">' + fmtYen(p["支払予定額"]) + '</td>' +
+            '<td>' + (p["支払予定日"] || "-") + '</td>' +
+            '<td>' + statusBadge(p["状態"]) + '</td>' +
+          '</tr>';
+        }).join("");
+
+    el.innerHTML =
+      '<div class="card" style="margin-bottom:16px"><div class="card-header"><span class="card-title">📌 支払予定なし（未払）</span></div><div class="card-body">' +
+      '<div style="margin-bottom:14px;padding:12px;background:var(--surface2);border-radius:8px;display:flex;align-items:center;gap:14px;flex-wrap:wrap">' +
+        '<span style="font-size:13px;font-weight:700">選択中の合計：<span id="payableSelectedTotal" style="color:var(--green-dark)">¥0</span></span>' +
+        '<button class="btn btn-primary btn-sm" id="createScheduleBtn" onclick="openCreatePaymentScheduleModal()" disabled>📅 支払予定を作成</button>' +
+      '</div>' +
+      '<div class="table-wrap"><table class="data-table">' +
+        '<thead><tr><th></th><th>仕入日</th><th>取引先</th><th>品目</th><th>支払予定額</th><th>未払額</th><th>状態</th><th>遅延</th></tr></thead>' +
+        '<tbody>' + noScheduleRows + '</tbody>' +
+      '</table></div></div></div>' +
+      '<div class="card"><div class="card-header"><span class="card-title">✅ 支払予定あり・支払済</span></div><div class="card-body">' +
+      '<div class="table-wrap"><table class="data-table">' +
+        '<thead><tr><th>仕入日</th><th>取引先</th><th>品目</th><th>支払予定額</th><th>支払予定日</th><th>状態</th></tr></thead>' +
+        '<tbody>' + scheduledRows + '</tbody>' +
+      '</table></div></div></div>';
+  });
+}
+
+function updatePayableSelection() {
+  var total = 0;
+  document.querySelectorAll(".payable-check:checked").forEach(function(cb) {
+    total += Number(cb.getAttribute("data-amount")) || 0;
+  });
+  document.getElementById("payableSelectedTotal").textContent = fmtYen(total);
+  document.getElementById("createScheduleBtn").disabled = total === 0;
+}
+
+function openCreatePaymentScheduleModal() {
+  var checked = document.querySelectorAll(".payable-check:checked");
+  var payableIds = [];
+  var total = 0;
+  checked.forEach(function(cb) {
+    payableIds.push(cb.value);
+    total += Number(cb.getAttribute("data-amount")) || 0;
+  });
+  if (payableIds.length === 0) { showToast("買掛を選択してください", true); return; }
+
+  var accounts = App.masters.accounts || [];
+  showModal(
+    "支払予定を作成（" + payableIds.length + "件・合計 " + fmtYen(total) + "）",
+    '<div class="form-grid">' +
+      '<div class="form-group"><label class="form-label">支払予定日<span class="req">*</span></label><input type="date" class="form-control" id="ps_date" value="' + today() + '"></div>' +
+      '<div class="form-group"><label class="form-label">支払口座</label><select class="form-control" id="ps_account"><option value="">選択してください</option>' + makeOptions(accounts,"口座ID","口座名") + '</select></div>' +
+      '<div class="form-group full"><label class="form-label">メモ</label><textarea class="form-control" id="ps_memo" rows="2"></textarea></div>' +
+    '</div>',
+    function() {
+      var scheduledDate = document.getElementById("ps_date").value;
+      if (!scheduledDate) { showToast("支払予定日を入力してください", true); return; }
+      callPost("createPaymentSchedule", {
+        payableIds: payableIds,
+        scheduledDate: scheduledDate,
+        accountId: document.getElementById("ps_account").value,
+        memo: document.getElementById("ps_memo").value
+      }).then(function(res) {
+        if (res.success) {
+          showToast("支払予定を作成しました（" + res.data.count + "件・" + fmtYen(res.data.totalAmount) + "）");
+          closeModal();
+          loadPayableTable();
+        } else {
+          showToast("エラー: " + res.message, true);
+        }
+      });
+    }
+  );
+}
+
+// ============================================================
+// 資金繰り日繰り画面
+// ============================================================
+// ============================================================
+// 資金繰り日繰り画面（口座別列表示・月送りタブ）
+// ============================================================
+function renderCashflow() {
+  var main = document.getElementById("mainContent");
+  var now = new Date();
+  var currentYm = now.getFullYear() + "-" + String(now.getMonth()+1).padStart(2,"0");
+  window._cfCurrentYm = currentYm;
+  window._cfMode = "予定";
+
+  main.innerHTML =
+    '<div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap;justify-content:space-between">' +
+      '<div class="tabs" id="cfModeTabs" style="margin-bottom:0">' +
+        '<button class="tab-btn active" onclick="switchCashflowMode(\'予定\', this)">予定</button>' +
+        '<button class="tab-btn" onclick="switchCashflowMode(\'実績\', this)">実績</button>' +
+      '</div>' +
+      '<button class="btn btn-primary btn-sm" onclick="openDirectEntryModal()">＋ 直接入力</button>' +
+    '</div>' +
+    '<div id="cfMonthTabs" style="display:flex;gap:8px;overflow-x:auto;margin-bottom:16px;padding-bottom:4px"></div>' +
+    '<div id="cfSummary" style="margin-bottom:16px;font-size:14px"></div>' +
+    '<div id="cashflowContent"></div>';
+
+  renderCashflowMonthTabs();
+  loadCashflowTable();
+  return Promise.resolve();
+}
+
+function renderCashflowMonthTabs() {
+  var el = document.getElementById("cfMonthTabs");
+  var base = new Date(window._cfCurrentYm + "-01");
+  var html = "";
+  for (var i = -2; i <= 3; i++) {
+    var d = new Date(base.getFullYear(), base.getMonth() + i, 1);
+    var ym = d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0");
+    var label = d.getFullYear() + "年" + (d.getMonth()+1) + "月";
+    var isActive = ym === window._cfCurrentYm;
+    html += '<button class="btn ' + (isActive ? "btn-primary" : "btn-secondary") + ' btn-sm" style="flex-shrink:0" onclick="selectCashflowMonth(\'' + ym + '\')">' + label + '</button>';
+  }
+  el.innerHTML = html;
+}
+
+function selectCashflowMonth(ym) {
+  window._cfCurrentYm = ym;
+  renderCashflowMonthTabs();
+  loadCashflowTable();
+}
+
+function switchCashflowMode(mode, btn) {
+  document.querySelectorAll("#cfModeTabs .tab-btn").forEach(function(b) { b.classList.remove("active"); });
+  btn.classList.add("active");
+  window._cfMode = mode;
+  loadCashflowTable();
+}
+
+function loadCashflowTable() {
+  var ym = window._cfCurrentYm;
+  var mode = window._cfMode || "予定";
+  var el = document.getElementById("cashflowContent");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+
+  callGet("getCashflow", { yearMonth: ym }).then(function(res) {
+    if (!res.success) { el.innerHTML = '<div class="alert alert-high">取得失敗</div>'; return; }
+    var entries = res.data.entries || [];
+    var accounts = res.data.accounts || [];
+    var openingTotal = Number(res.data.openingTotal) || 0;
+    window._cfEntries = entries;
+    window._cfAccounts = accounts;
+
+    // 実績モードなら実績があるものだけに絞る
+    var displayEntries = mode === "実績" ? entries.filter(function(e) { return e["状態"] === "実績"; }) : entries;
+
+    // 口座別の残高を計算（時系列に積み上げる）
+    var runningBalance = {};
+    accounts.forEach(function(a) {
+      runningBalance[a["口座ID"]] = Number(a["初期残高"]) || 0;
+    });
+
+    var monthTotal = openingTotal;
+
+    var rowsHtml = displayEntries.map(function(e) {
+      var amt = (mode === "実績" || e["状態"] === "実績") ? Number(e["実績金額"]) : Number(e["予定金額"]);
+      var signedAmt = e["区分"] === "入金" ? amt : -amt;
+      var accId = e["口座ID"];
+      if (runningBalance.hasOwnProperty(accId)) runningBalance[accId] += signedAmt;
+      monthTotal += signedAmt;
+
+      var statusDot = e["状態"] === "実績" ? '<span style="color:var(--green-mid)">●</span> 確定' : '<span style="color:var(--blue)">●</span> 予定';
+      var accountCells = accounts.map(function(a) {
+        if (a["口座ID"] === accId) {
+          var amtColor = e["区分"] === "入金" ? "var(--green-mid)" : "var(--red)";
+          return '<td style="text-align:right;color:' + amtColor + '">' + (e["区分"]==="入金"?"":"-") + fmtYen(amt) + '</td>' +
+                 '<td style="text-align:right">' + fmtYen(runningBalance[accId]) + '</td>';
+        }
+        return '<td></td><td style="text-align:right;color:var(--text-light);font-size:12px">' + fmtYen(runningBalance[a["口座ID"]]) + '</td>';
+      }).join("");
+
+      return '<tr style="cursor:pointer" onclick="openCashflowDetail(\'' + e["資金繰りID"] + '\')">' +
+        '<td>' + e["日付"] + '</td>' +
+        '<td>' + e["摘要"] + '</td>' +
+        accountCells +
+        '<td>' + statusDot + '</td>' +
+        '<td>' + (e["状態"] !== "実績" ? '<button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();quickConfirmCashflow(\'' + e["資金繰りID"] + '\')">✓確定</button>' : "-") + '</td>' +
+      '</tr>';
+    }).join("");
+
+    var headerCells = accounts.map(function(a) {
+      return '<th colspan="2" style="text-align:center">' + a["口座名"] + '</th>';
+    }).join("");
+    var subHeaderCells = accounts.map(function() {
+      return '<th style="text-align:right">取引額</th><th style="text-align:right">残高</th>';
+    }).join("");
+
+    el.innerHTML =
+      '<div class="card"><div class="card-body" style="padding:0">' +
+      '<div style="padding:16px 20px;border-bottom:1px solid var(--border);display:flex;gap:20px;flex-wrap:wrap">' +
+        '<div><span style="font-size:12px;color:var(--text-light)">月初残高</span><br><strong style="font-size:18px;color:var(--green-dark)">' + fmtYen(openingTotal) + '</strong></div>' +
+        '<div><span style="font-size:12px;color:var(--text-light)">月末予測</span><br><strong style="font-size:18px;color:var(--blue)">' + fmtYen(monthTotal) + '</strong></div>' +
+      '</div>' +
+      '<div class="table-wrap"><table class="data-table">' +
+        '<thead>' +
+          '<tr><th rowspan="2">日付</th><th rowspan="2">摘要</th>' + headerCells + '<th rowspan="2">状態</th><th rowspan="2"></th></tr>' +
+          '<tr>' + subHeaderCells + '</tr>' +
+        '</thead>' +
+        '<tbody>' + (rowsHtml || '<tr><td colspan="' + (4 + accounts.length*2) + '" style="text-align:center;color:var(--text-light)">データがありません</td></tr>') + '</tbody>' +
+      '</table></div></div></div>';
+  });
+}
+
+// 取引詳細モーダル
+function openCashflowDetail(cashflowId) {
+  var entry = (window._cfEntries || []).find(function(e) { return e["資金繰りID"] === cashflowId; });
+  if (!entry) return;
+  var accounts = window._cfAccounts || [];
+  var account = accounts.find(function(a) { return a["口座ID"] === entry["口座ID"]; });
+  var isActual = entry["状態"] === "実績";
+
+  var body =
+    '<div style="display:flex;gap:8px;margin-bottom:16px">' +
+      '<span class="badge ' + (isActual ? "badge-green" : "badge-blue") + '">' + entry["状態"] + '</span>' +
+      '<span class="badge ' + (entry["区分"]==="入金"?"badge-green":"badge-red") + '">' + entry["区分"] + '</span>' +
+    '</div>' +
+    '<div class="form-grid">' +
+      '<div class="form-group full"><label class="form-label">摘要</label><div style="font-size:15px;font-weight:700">' + entry["摘要"] + '</div></div>' +
+      '<div class="form-group"><label class="form-label">口座</label><div>' + (account ? account["口座名"] : "-") + '</div></div>' +
+      '<div class="form-group"><label class="form-label">予定日</label><div>' + entry["日付"] + '</div></div>' +
+      '<div class="form-group"><label class="form-label">予定金額</label><div>' + fmtYen(entry["予定金額"]) + '</div></div>' +
+      '<div class="form-group"><label class="form-label">実績</label><div>' + (isActual ? fmtYen(entry["実績金額"]) : "未確定") + '</div></div>' +
+    '</div>' +
+    '<div class="form-actions">' +
+      (!isActual ? '<button class="btn btn-secondary" onclick="closeModal();editCashflowEntry(\'' + cashflowId + '\')">編集</button>' : "") +
+      (!isActual ? '<button class="btn btn-primary" onclick="closeModal();quickConfirmCashflow(\'' + cashflowId + '\')">実績確定</button>' : "") +
+      '<button class="btn btn-secondary" onclick="closeModal();cancelCashflowEntry(\'' + cashflowId + '\')" style="color:var(--red)">取消</button>' +
+    '</div>';
+
+  document.getElementById("modalContent").innerHTML =
+    '<div style="padding:20px">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px"><h2 style="font-size:16px;font-weight:700">取引詳細</h2><button onclick="closeModal()" style="font-size:20px;color:var(--text-light)">✕</button></div>' +
+      body +
+    '</div>';
+  document.getElementById("modal").style.display = "flex";
+}
+
+// 予定通りでワンクリック実績確定
+function quickConfirmCashflow(cashflowId) {
+  var entry = (window._cfEntries || []).find(function(e) { return e["資金繰りID"] === cashflowId; });
+  if (!entry) return;
+  callPost("updateCashflow", {
+    cashflowId: cashflowId,
+    actualDate: entry["日付"],
+    actualAmount: entry["予定金額"],
+    status: "実績"
+  }).then(function(res) {
+    if (res.success) { showToast("実績を確定しました"); loadCashflowTable(); }
+    else showToast("エラー: " + res.message, true);
+  });
+}
+
+// 編集して実績確定（日付・金額を変更する場合）
+function editCashflowEntry(cashflowId) {
+  var entry = (window._cfEntries || []).find(function(e) { return e["資金繰りID"] === cashflowId; });
+  if (!entry) return;
+  showModal(
+    "実績を入力（編集）",
+    '<div class="form-grid">' +
+      '<div class="form-group"><label class="form-label">実績日<span class="req">*</span></label><input type="date" class="form-control" id="cfa_date" value="' + entry["日付"] + '"></div>' +
+      '<div class="form-group"><label class="form-label">実績金額<span class="req">*</span></label><input type="number" class="form-control" id="cfa_amount" value="' + entry["予定金額"] + '"></div>' +
+    '</div>',
+    function() {
+      var actualDate = document.getElementById("cfa_date").value;
+      if (!actualDate) { showToast("実績日を入力してください", true); return; }
+      callPost("updateCashflow", {
+        cashflowId: cashflowId,
+        actualDate: actualDate,
+        actualAmount: document.getElementById("cfa_amount").value,
+        status: "実績"
+      }).then(function(res) {
+        if (res.success) { showToast("実績を更新しました"); closeModal(); loadCashflowTable(); }
+        else showToast("エラー: " + res.message, true);
+      });
+    }
+  );
+}
+
+// 取消
+function cancelCashflowEntry(cashflowId) {
+  if (!confirm("この取引を取消しますか？関連する売掛・買掛も未収/未払に戻ります。")) return;
+  callPost("cancelCashflowEntry", { cashflowId: cashflowId }).then(function(res) {
+    if (res.success) { showToast("取消しました"); loadCashflowTable(); }
+    else showToast("エラー: " + res.message, true);
+  });
+}
+
+// 直接入力（仕入・売上以外の入出金）
+function openDirectEntryModal() {
+  var accounts = App.masters.accounts || [];
+  var depts = App.masters.departments || [];
+  showModal(
+    "資金繰りへ直接入力",
+    '<div class="alert alert-low" style="margin-bottom:14px">電気代・家賃など、仕入・売上以外の入出金を登録します。</div>' +
+    '<div class="form-grid">' +
+      '<div class="form-group"><label class="form-label">日付<span class="req">*</span></label><input type="date" class="form-control" id="de_date" value="' + today() + '"></div>' +
+      '<div class="form-group"><label class="form-label">区分<span class="req">*</span></label><select class="form-control" id="de_type"><option value="出金">出金</option><option value="入金">入金</option></select></div>' +
+      '<div class="form-group full"><label class="form-label">摘要<span class="req">*</span></label><input type="text" class="form-control" id="de_summary" placeholder="〇〇電力"></div>' +
+      '<div class="form-group"><label class="form-label">金額<span class="req">*</span></label><input type="number" class="form-control" id="de_amount" placeholder="48000"></div>' +
+      '<div class="form-group"><label class="form-label">口座</label><select class="form-control" id="de_accountId"><option value="">選択してください</option>' + makeOptions(accounts,"口座ID","口座名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">部門</label><select class="form-control" id="de_deptId"><option value="">選択してください</option>' + makeOptions(depts,"部門ID","部門名") + '</select></div>' +
+      '<div class="form-group"><label class="form-label">状態</label><select class="form-control" id="de_isActual"><option value="0">予定</option><option value="1">実績（確定済み）</option></select></div>' +
+      '<div class="form-group full"><label class="form-label">メモ</label><textarea class="form-control" id="de_memo" rows="2"></textarea></div>' +
+    '</div>',
+    function() {
+      var date = document.getElementById("de_date").value;
+      var summary = document.getElementById("de_summary").value;
+      var amount = document.getElementById("de_amount").value;
+      if (!date || !summary || !amount) { showToast("日付・摘要・金額は必須です", true); return; }
+      callPost("saveDirectEntry", {
+        date: date,
+        type: document.getElementById("de_type").value,
+        summary: summary,
+        amount: amount,
+        accountId: document.getElementById("de_accountId").value,
+        deptId: document.getElementById("de_deptId").value,
+        isActual: document.getElementById("de_isActual").value === "1",
+        memo: document.getElementById("de_memo").value
+      }).then(function(res) {
+        if (res.success) { showToast("資金繰りに登録しました"); closeModal(); loadCashflowTable(); }
+        else showToast("エラー: " + res.message, true);
+      });
+    }
+  );
+}
+
+// ============================================================
+// 部門別損益画面
+// ============================================================
+function renderDeptPL() {
+  var main = document.getElementById("mainContent");
+  var now = new Date();
+  var ym = now.getFullYear() + "-" + String(now.getMonth()+1).padStart(2,"0");
+  main.innerHTML =
+    '<div style="display:flex;gap:12px;align-items:center;margin-bottom:20px;flex-wrap:wrap;">' +
+      '<div><label class="form-label">対象年月</label><input type="month" class="form-control" id="dp_yearMonth" value="' + ym + '" style="width:160px"></div>' +
+      '<div style="margin-top:18px"><button class="btn btn-primary" onclick="loadDeptPLTable()">🔍 表示</button></div>' +
+    '</div>' +
+    '<div id="deptPLContent"></div>';
+  loadDeptPLTable();
+  return Promise.resolve();
+}
+
+function loadDeptPLTable() {
+  var ym = document.getElementById("dp_yearMonth").value;
+  var el = document.getElementById("deptPLContent");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  callGet("getDeptPL", { yearMonth: ym }).then(function(res) {
+    if (!res.success) { el.innerHTML = '<div class="alert alert-high">取得失敗</div>'; return; }
+    var items = res.data || [];
+    var rows = items.length === 0
+      ? '<tr><td colspan="10" style="text-align:center;color:var(--text-light)">データがありません</td></tr>'
+      : items.map(function(d) {
+          var profitClass = Number(d["利益"]) >= 0 ? "num-positive" : "num-negative";
+          return '<tr>' +
+            '<td><strong>' + d["部門名"] + '</strong></td>' +
+            '<td style="text-align:right">' + fmtYen(d["売上"]) + '</td>' +
+            '<td style="text-align:right">' + fmtYen(d["原材料費"]) + '</td>' +
+            '<td style="text-align:right">' + fmtYen(d["包材費"]) + '</td>' +
+            '<td style="text-align:right">' + fmtYen(d["労務費"]) + '</td>' +
+            '<td style="text-align:right">' + fmtYen(d["外注費"]) + '</td>' +
+            '<td style="text-align:right">' + fmtYen(d["製造経費"]) + '</td>' +
+            '<td style="text-align:right">' + fmtYen(d["棚卸減耗損"]) + '</td>' +
+            '<td style="text-align:right" class="' + profitClass + '">' + fmtYen(d["利益"]) + '</td>' +
+            '<td style="text-align:right">' + d["利益率(%)"] + '%</td>' +
+          '</tr>';
+        }).join("");
+
+    el.innerHTML =
+      '<div class="card"><div class="card-header"><span class="card-title">部門別損益</span></div><div class="card-body">' +
+      '<div class="alert alert-low" style="margin-bottom:14px">📊 この損益は経営判断のための実用的な原価計算です。工場家賃などの間接費は含まれていません。著しい棚卸差異は「棚卸減耗損」に計上されます。</div>' +
+      '<div class="table-wrap"><table class="data-table">' +
+        '<thead><tr><th>部門</th><th>売上</th><th>原材料費</th><th>包材費</th><th>労務費</th><th>外注費</th><th>製造経費</th><th>棚卸減耗損</th><th>利益</th><th>利益率</th></tr></thead>' +
+        '<tbody>' + rows + '</tbody>' +
+      '</table></div></div></div>';
+  });
+}
+
+// ============================================================
+// 商品別損益画面
+// ============================================================
+function renderProductPL() {
+  var main = document.getElementById("mainContent");
+  var now = new Date();
+  var ym = now.getFullYear() + "-" + String(now.getMonth()+1).padStart(2,"0");
+  main.innerHTML =
+    '<div style="display:flex;gap:12px;align-items:center;margin-bottom:20px;flex-wrap:wrap;">' +
+      '<div><label class="form-label">対象年月</label><input type="month" class="form-control" id="pp_yearMonth" value="' + ym + '" style="width:160px"></div>' +
+      '<div style="margin-top:18px"><button class="btn btn-primary" onclick="loadProductPLTable()">🔍 表示</button></div>' +
+    '</div>' +
+    '<div id="productPLContent"></div>';
+  loadProductPLTable();
+  return Promise.resolve();
+}
+
+function loadProductPLTable() {
+  var ym = document.getElementById("pp_yearMonth").value;
+  var el = document.getElementById("productPLContent");
+  el.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  callGet("getProductPL", { yearMonth: ym }).then(function(res) {
+    if (!res.success) { el.innerHTML = '<div class="alert alert-high">取得失敗</div>'; return; }
+    var items = res.data || [];
+    var rows = items.length === 0
+      ? '<tr><td colspan="8" style="text-align:center;color:var(--text-light)">データがありません</td></tr>'
+      : items.map(function(p) {
+          var profitClass = Number(p["粗利"]) >= 0 ? "num-positive" : "num-negative";
+          var flavorDetail = (p["フレーバー別"] || []).map(function(f) {
+            return f.flavor + "：" + fmt(f.qty) + "個 / " + fmtYen(f.amount);
+          }).join("、");
+          return '<tr>' +
+            '<td><strong>' + p["商品名"] + '</strong>' + (flavorDetail ? '<div style="font-size:11px;color:var(--text-light);margin-top:2px">' + flavorDetail + '</div>' : '') + '</td>' +
+            '<td style="text-align:right">' + fmt(p["売上数量"]) + '</td>' +
+            '<td style="text-align:right">' + fmtYen(p["売上金額"]) + '</td>' +
+            '<td style="text-align:right">' + fmtYen(p["原材料費"]) + '</td>' +
+            '<td style="text-align:right">' + fmtYen(p["間接費(棚卸損)"]) + '</td>' +
+            '<td style="text-align:right" class="' + profitClass + '">' + fmtYen(p["粗利"]) + '</td>' +
+            '<td style="text-align:right">' + p["粗利率(%)"] + '%</td>' +
+            '<td style="text-align:right">' + fmt(p["在庫数"]) + '</td>' +
+          '</tr>';
+        }).join("");
+
+    el.innerHTML =
+      '<div class="card"><div class="card-header"><span class="card-title">商品別損益</span></div><div class="card-body">' +
+      '<div class="alert alert-low" style="margin-bottom:14px">🍡 フレーバー別の売上明細は商品名の下に表示されます。通常の棚卸差異は「間接費」に計上されます。</div>' +
+      '<div class="table-wrap"><table class="data-table">' +
+        '<thead><tr><th>商品名</th><th>売上数量</th><th>売上金額</th><th>原材料費</th><th>間接費</th><th>粗利</th><th>粗利率</th><th>在庫数</th></tr></thead>' +
+        '<tbody>' + rows + '</tbody>' +
+      '</table></div></div></div>';
+  });
+}
+</script>

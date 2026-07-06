@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><?= systemName ?></title>
+  <?!= include('style'); ?>
+</head>
+<body>
+
+<!-- サイドバー -->
+<div id="sidebar" class="sidebar">
+  <div class="sidebar-logo">
+    <span class="logo-icon">🌿</span>
+    <span class="logo-text">れんこん農産</span>
+  </div>
+  <nav class="sidebar-nav">
+    <a href="#" class="nav-item active" data-page="home">
+      <span class="nav-icon">🏠</span><span>ホーム</span>
+    </a>
+    <div class="nav-group-label">入力</div>
+    <a href="#" class="nav-item" data-page="purchase">
+      <span class="nav-icon">📦</span><span>仕入入力</span>
+    </a>
+    <a href="#" class="nav-item" data-page="process">
+      <span class="nav-icon">⚙️</span><span>工程入力</span>
+    </a>
+    <a href="#" class="nav-item" data-page="production">
+      <span class="nav-icon">🏭</span><span>製造入力</span>
+    </a>
+    <a href="#" class="nav-item" data-page="sales">
+      <span class="nav-icon">💴</span><span>売上入力</span>
+    </a>
+    <a href="#" class="nav-item" data-page="consignment">
+      <span class="nav-icon">🚚</span><span>委託販売</span>
+    </a>
+    <a href="#" class="nav-item" data-page="attendance">
+      <span class="nav-icon">🕐</span><span>勤怠入力</span>
+    </a>
+    <div class="nav-group-label">管理</div>
+    <a href="#" class="nav-item" data-page="inventory">
+      <span class="nav-icon">📊</span><span>在庫管理</span>
+    </a>
+    <a href="#" class="nav-item" data-page="receivable">
+      <span class="nav-icon">💰</span><span>売掛管理</span>
+    </a>
+    <a href="#" class="nav-item" data-page="cashflow">
+      <span class="nav-icon">📅</span><span>資金繰り</span>
+    </a>
+    <div class="nav-group-label">分析</div>
+    <a href="#" class="nav-item" data-page="analysis-dept">
+      <span class="nav-icon">📈</span><span>部門別損益</span>
+    </a>
+    <a href="#" class="nav-item" data-page="analysis-product">
+      <span class="nav-icon">🍡</span><span>商品別損益</span>
+    </a>
+    <a href="#" class="nav-item" data-page="analysis-person">
+      <span class="nav-icon">👤</span><span>人別分析</span>
+    </a>
+    <a href="#" class="nav-item" data-page="analysis-process">
+      <span class="nav-icon">🔧</span><span>工程分析</span>
+    </a>
+    <div class="nav-group-label">設定</div>
+    <a href="#" class="nav-item" data-page="master">
+      <span class="nav-icon">⚙️</span><span>マスタ管理</span>
+    </a>
+  </nav>
+</div>
+
+<!-- メインコンテンツ -->
+<div class="main-wrap">
+  <header class="top-bar">
+    <button id="menuToggle" class="menu-toggle">☰</button>
+    <h1 id="pageTitle" class="page-title">ホーム</h1>
+    <div class="top-bar-right">
+      <span id="clock" class="clock"></span>
+    </div>
+  </header>
+
+  <main id="mainContent" class="main-content">
+    <!-- ページコンテンツがここに動的に挿入される -->
+    <div class="loading-screen">
+      <div class="spinner"></div>
+      <p>読み込み中...</p>
+    </div>
+  </main>
+</div>
+
+<!-- トースト通知 -->
+<div id="toast" class="toast"></div>
+
+<!-- モーダル -->
+<div id="modal" class="modal-overlay" style="display:none;">
+  <div class="modal-box">
+    <div id="modalContent"></div>
+  </div>
+</div>
+
+<?!= include('script'); ?>
+</body>
+</html>
