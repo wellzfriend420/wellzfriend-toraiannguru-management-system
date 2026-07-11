@@ -24,12 +24,13 @@ const AnalysisEngine = {
       const newQty  = Number(existing["総作業量(kg)"]) + params.afterQty;
       const kgPerH  = newMins > 0 ? Math.round((newQty / (newMins / 60)) * 100) / 100 : 0;
       // 歩留まりは加重平均
-      const newYield = Math.round(
-        ((Number(existing["歩留まり率(%)"]) + params.yieldRate) / 2) * 100
-      ) / 100;
+      const oldQty = Number(existing["総作業量(kg)"]) || 0;
+      const newYield = newQty > 0 ? Math.round(
+        ((Number(existing["歩留まり率(%)"]) * oldQty + params.yieldRate * params.afterQty) / newQty) * 100
+      ) / 100 : 0;
 
-      updateRowById(CONFIG.SHEETS.A_PROCESS_ANL, "対象年月",
-        existing["対象年月"],
+      updateRowByFields(CONFIG.SHEETS.A_PROCESS_ANL,
+        { "対象年月": params.yearMonth, "部門ID": params.deptId, "工程ID": params.processId },
         {
           "総作業時間":       newMins,
           "総作業量(kg)":     newQty,
@@ -111,23 +112,41 @@ const AnalysisEngine = {
   // 人別分析 取得（画面表示用に整形）
   // ============================================================
   getPersonAnalysis(params) {
-    const all     = getSheetData(CONFIG.SHEETS.A_PERSON_ANL);
-    const emps    = getActiveMaster(CONFIG.SHEETS.M_EMPLOYEE);
-    const procs   = getActiveMaster(CONFIG.SHEETS.M_PROCESS);
+    const emps = getActiveMaster(CONFIG.SHEETS.M_EMPLOYEE);
+    const procs = getActiveMaster(CONFIG.SHEETS.M_PROCESS);
+    const processRows = getSheetData(CONFIG.SHEETS.T_PROCESS).filter(r =>
+      !params.yearMonth || formatDate(r["作業日"]).startsWith(params.yearMonth)
+    );
+    const processById = {};
+    processRows.forEach(r => { processById[r["工程記録ID"]] = r; });
+    const grouped = {};
+    getSheetData(CONFIG.SHEETS.T_PROCESS_WORKER).forEach(w => {
+      const parent = processById[w["工程記録ID"]];
+      if (!parent) return;
+      const employeeId = w["従業員ID"];
+      if (params.employeeId && employeeId !== params.employeeId) return;
+      const processId = parent["工程ID"];
+      const key = employeeId + "_" + processId;
+      if (!grouped[key]) grouped[key] = { employeeId, processId, minutes: 0, qty: 0, yieldWeighted: 0, count: 0 };
+      const qty = Number(w["作業量"]) || 0;
+      grouped[key].minutes += Number(w["作業時間(分)"]) || 0;
+      grouped[key].qty += qty;
+      grouped[key].yieldWeighted += (Number(parent["歩留まり率"]) || 0) * (qty || 1);
+      grouped[key].count += 1;
+    });
 
-    // フィルタ
-    let filtered = all;
-    if (params.yearMonth)  filtered = filtered.filter(r => r["対象年月"]  === params.yearMonth);
-    if (params.employeeId) filtered = filtered.filter(r => r["従業員ID"]  === params.employeeId);
-
-    // 従業員・工程名を付与
-    const result = filtered.map(r => {
-      const emp  = emps.find(e  => e["従業員ID"] === r["従業員ID"]);
-      const proc = procs.find(p => p["工程ID"]   === r["工程ID"]);
+    const result = Object.values(grouped).map(g => {
+      const emp = emps.find(e => e["従業員ID"] === g.employeeId);
+      const proc = procs.find(p => p["工程ID"] === g.processId);
+      const productivity = g.minutes > 0 ? Math.round((g.qty / (g.minutes / 60)) * 100) / 100 : 0;
+      const yieldBase = g.qty || g.count;
       return {
-        ...r,
-        employeeName: emp  ? emp["氏名"]   : r["従業員ID"],
-        processName:  proc ? proc["工程名"] : r["工程ID"],
+        "対象年月": params.yearMonth || "", "従業員ID": g.employeeId, "工程ID": g.processId,
+        "作業時間合計": g.minutes, "加工量合計": g.qty, "生産性(kg/h)": productivity,
+        "平均歩留まり率": yieldBase > 0 ? Math.round((g.yieldWeighted / yieldBase) * 100) / 100 : 0,
+        "登録件数": g.count,
+        employeeName: emp ? emp["氏名"] : g.employeeId,
+        processName: proc ? proc["工程名"] : g.processId,
       };
     });
 
@@ -183,34 +202,47 @@ const AnalysisEngine = {
   // 工程分析 取得
   // ============================================================
   getProcessAnalysis(params) {
-    const all   = getSheetData(CONFIG.SHEETS.A_PROCESS_ANL);
     const procs = getActiveMaster(CONFIG.SHEETS.M_PROCESS);
     const depts = getActiveMaster(CONFIG.SHEETS.M_DEPARTMENT);
-
-    let filtered = all;
-    if (params.yearMonth) filtered = filtered.filter(r => r["対象年月"] === params.yearMonth);
-    if (params.deptId)    filtered = filtered.filter(r => r["部門ID"]   === params.deptId);
-
-    const result = filtered.map(r => {
-      const proc = procs.find(p => p["工程ID"]  === r["工程ID"]);
-      const dept = depts.find(d => d["部門ID"]  === r["部門ID"]);
+    const procRecords = getSheetData(CONFIG.SHEETS.T_PROCESS).filter(r =>
+      (!params.yearMonth || formatDate(r["作業日"]).startsWith(params.yearMonth)) &&
+      (!params.deptId || r["部門ID"] === params.deptId)
+    );
+    const grouped = {};
+    procRecords.forEach(r => {
+      const key = r["部門ID"] + "_" + r["工程ID"];
+      if (!grouped[key]) grouped[key] = { deptId: r["部門ID"], processId: r["工程ID"], minutes: 0, qty: 0, before: 0, after: 0 };
+      const unitFactor = r["単位"] === "g" ? 0.001 : 1;
+      grouped[key].minutes += Number(r["合計作業時間"]) || 0;
+      grouped[key].qty += (Number(r["作業後数量"]) || 0) * unitFactor;
+      grouped[key].before += (Number(r["作業前数量"]) || 0) * unitFactor;
+      grouped[key].after += (Number(r["作業後数量"]) || 0) * unitFactor;
+    });
+    const result = Object.values(grouped).map(g => {
+      const proc = procs.find(p => p["工程ID"] === g.processId);
+      const dept = depts.find(d => d["部門ID"] === g.deptId);
+      const yieldRate = g.before > 0 ? Math.round((g.after / g.before) * 10000) / 100 : 0;
       return {
-        ...r,
-        processName: proc ? proc["工程名"] : r["工程ID"],
-        deptName:    dept ? dept["部門名"] : r["部門ID"],
+        "対象年月": params.yearMonth || "", "部門ID": g.deptId, "工程ID": g.processId,
+        "総作業時間": g.minutes, "総作業量(kg)": Math.round(g.qty * 1000) / 1000,
+        "歩留まり率(%)": yieldRate, "ロス率(%)": Math.round((100 - yieldRate) * 100) / 100,
+        "kgあたり作業時間": g.qty > 0 ? Math.round((g.minutes / g.qty) * 100) / 100 : 0,
+        processName: proc ? proc["工程名"] : g.processId,
+        deptName: dept ? dept["部門名"] : g.deptId,
       };
     });
 
     // 担当者別比較データを追加
     const workerData = getSheetData(CONFIG.SHEETS.T_PROCESS_WORKER);
-    const procRecords = getSheetData(CONFIG.SHEETS.T_PROCESS);
     const emps = getActiveMaster(CONFIG.SHEETS.M_EMPLOYEE);
 
     const workerComparisons = {};
     result.forEach(r => {
       const pId = r["工程ID"];
       // この工程に関係するT_工程レコードを取得
-      const relatedProcs = procRecords.filter(p => p["工程ID"] === pId);
+      const relatedProcs = procRecords.filter(p => p["工程ID"] === pId &&
+        (!params.yearMonth || formatDate(p["作業日"]).startsWith(params.yearMonth)) &&
+        (!params.deptId || p["部門ID"] === params.deptId));
       const relatedIds = relatedProcs.map(p => p["工程記録ID"]);
 
       // 担当者別に集計
@@ -225,7 +257,7 @@ const AnalysisEngine = {
             totalMinutes: 0, totalQty: 0, count: 0,
           };
         }
-        workerMap[eid].totalMinutes += Number(w["作業時間"]) || 0;
+        workerMap[eid].totalMinutes += Number(w["作業時間(分)"]) || 0;
         workerMap[eid].totalQty     += Number(w["作業量"])   || 0;
         workerMap[eid].count        += 1;
       });
@@ -254,6 +286,8 @@ const AnalysisEngine = {
     const sales = getSheetData(CONFIG.SHEETS.T_SALES);
     const purchases = getSheetData(CONFIG.SHEETS.T_PURCHASE);
     const attendances = getSheetData(CONFIG.SHEETS.T_ATTENDANCE);
+    const expenses = getSheetData(CONFIG.SHEETS.T_EXPENSE)
+      .filter(e => e["状態"] !== "取消済み" && (!yearMonth || String(e["発生日"]).startsWith(yearMonth)));
     const products = getActiveMaster(CONFIG.SHEETS.M_PRODUCT);
     const stocktakes = getSheetData(CONFIG.SHEETS.A_STOCKTAKE)
       .filter(s => s["区分"] === "著しい" && (!yearMonth || formatDate(s["棚卸日"]).startsWith(yearMonth)));
@@ -264,11 +298,11 @@ const AnalysisEngine = {
       const deptId = dept["部門ID"];
 
       // 売上（部門が一致する売上の合計）
-      const deptSales = sales.filter(s => s["部門ID"] === deptId && (!yearMonth || String(s["販売日"]).startsWith(yearMonth)));
+      const deptSales = sales.filter(s => s["部門ID"] === deptId && (!yearMonth || formatDate(s["販売日"]).startsWith(yearMonth)));
       const totalSales = deptSales.reduce((sum, s) => sum + (Number(s["金額"]) || 0), 0);
 
       // 原材料費・包材費（部門が一致する仕入の合計。区別はカテゴリで分けず、今回は一括で原材料費として扱う）
-      const deptPurchases = purchases.filter(p => p["部門ID"] === deptId && (!yearMonth || String(p["仕入日"]).startsWith(yearMonth)));
+      const deptPurchases = purchases.filter(p => p["状態"] !== "取消済み" && p["部門ID"] === deptId && (!yearMonth || formatDate(p["仕入日"]).startsWith(yearMonth)));
       const purchaseCost = deptPurchases.reduce((sum, p) => sum + (Number(p["金額"]) || 0), 0);
 
       // 工程ロス（使用した原料が歩留まりで減った分の金額。原材料費に加算する）
@@ -279,11 +313,15 @@ const AnalysisEngine = {
       const materialCost = purchaseCost + processLossCost;
 
       // 労務費（勤怠データから：作業時間×時給）
-      const deptAttendances = attendances.filter(a => a["部門ID"] === deptId && (!yearMonth || String(a["日付"]).startsWith(yearMonth)));
+      const deptAttendances = attendances.filter(a => a["部門ID"] === deptId && (!yearMonth || formatDate(a["日付"]).startsWith(yearMonth)));
       const laborCost = deptAttendances.reduce((sum, a) => sum + (Number(a["労務費"]) || 0), 0);
 
-      const packagingCost = 0;  // 包材費は今後資材入力ができたら分離する
-      const outsourcingCost = 0; // 外注費は今後委託・外注機能と連携する
+      const deptExpenses = expenses.filter(e => e["部門ID"] === deptId);
+      const sumExpense = category => deptExpenses
+        .filter(e => e["原価区分"] === category)
+        .reduce((sum, e) => sum + (Number(e["金額"]) || 0), 0);
+      const packagingCost = sumExpense("包材費");
+      const outsourcingCost = sumExpense("外注費");
 
       // 著しい棚卸減耗損（商品マスタから部門を逆引きして紐づける）
       const stocktakeLoss = stocktakes
@@ -293,8 +331,8 @@ const AnalysisEngine = {
         })
         .reduce((sum, s) => sum + Math.abs(Number(s["差異金額"]) || 0), 0);
 
-      const manufacturingExpense = stocktakeLoss; // 棚卸減耗損を製造経費に計上
-      const sgaExpense = 0; // 販管費（今は未収集）
+      const manufacturingExpense = stocktakeLoss + sumExpense("製造経費");
+      const sgaExpense = sumExpense("販管費");
 
       const totalCost = materialCost + packagingCost + laborCost + outsourcingCost + manufacturingExpense + sgaExpense;
       const profit = totalSales - totalCost;
@@ -330,6 +368,8 @@ const AnalysisEngine = {
     const sales = getSheetData(CONFIG.SHEETS.T_SALES);
     const productions = getSheetData(CONFIG.SHEETS.T_PRODUCTION);
     const inventory = getSheetData(CONFIG.SHEETS.A_INVENTORY);
+    const costs = getSheetData(CONFIG.SHEETS.A_COST)
+      .filter(c => !yearMonth || c["対象年月"] === yearMonth);
     const stocktakes = getSheetData(CONFIG.SHEETS.A_STOCKTAKE)
       .filter(s => s["区分"] === "通常" && (!yearMonth || formatDate(s["棚卸日"]).startsWith(yearMonth)));
 
@@ -353,8 +393,13 @@ const AnalysisEngine = {
       const totalAmount = productSales.reduce((sum, s) => sum + (Number(s["金額"]) || 0), 0);
 
       // 原価（標準原価×売上数量で概算。製造データがあればそちらを優先する余地を残す）
+      const productCosts = costs.filter(c => c["商品ID"] === productId);
+      const producedQty = productCosts.reduce((sum, c) => sum + (Number(c["製造数量"]) || 0), 0);
+      const actualTotal = productCosts.reduce((sum, c) => sum + (Number(c["合計原価"]) || 0), 0);
+      const actualUnitCost = producedQty > 0 ? actualTotal / producedQty : 0;
       const standardCost = Number(product["標準原価"]) || 0;
-      const materialAndPackagingCost = standardCost * totalQty;
+      const appliedUnitCost = actualUnitCost || standardCost;
+      const materialAndPackagingCost = Math.round(appliedUnitCost * totalQty);
 
       // 通常の棚卸損（間接費として商品別損益に少額反映）
       const indirectCost = stocktakes
@@ -376,6 +421,7 @@ const AnalysisEngine = {
         "売上数量": totalQty,
         "売上金額": totalAmount,
         "原材料費": materialAndPackagingCost,
+        "適用単位原価": Math.round(appliedUnitCost * 100) / 100,
         "包材費": 0,
         "労務費": 0,
         "間接費(棚卸損)": indirectCost,

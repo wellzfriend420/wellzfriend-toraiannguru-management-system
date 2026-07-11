@@ -1,6 +1,6 @@
 // ============================================================
 // setup.gs - スプレッドシート自動セットアップ
-// 最初に1回だけ runSetup() を実行してください
+// 推奨手順はSETUP.mdのinitializeDatabase()。runSetup()は自動作成したい場合の代替手段。
 // ============================================================
 
 function runSetup() {
@@ -37,14 +37,13 @@ function runSetup() {
   _insertInitialMasterData(ss);
 
   Logger.log("🎉 セットアップ完了！");
-  Logger.log("⚠️ config.gs の SPREADSHEET_ID に以下のIDを貼り付けてください:");
-  Logger.log(ssId);
+  Logger.log("✅ SYSTEM_SPREADSHEET_ID はScript Propertiesへ保存済みです。");
 
   // 完了メッセージをポップアップ表示
   SpreadsheetApp.getUi().alert(
     "セットアップ完了！\n\n" +
     "スプレッドシートID:\n" + ssId + "\n\n" +
-    "このIDをconfig.gsのSPREADSHEET_IDに貼り付けてください。"
+    "IDはScript Propertiesへ保存済みです。GitHubやconfig.gsへ記載しないでください。"
   );
 }
 
@@ -54,6 +53,62 @@ function runSetup() {
  */
 function resetSetupState() {
   PropertiesService.getScriptProperties().deleteProperty("SYSTEM_SPREADSHEET_ID");
+}
+
+/**
+ * 手動作成した空のスプレッドシートを完全な業務DBへ初期化する。
+ * Script PropertiesのSYSTEM_SPREADSHEET_IDを先に設定してから1回だけ実行する。
+ */
+function initializeDatabase() {
+  const ss = getSpreadsheet();
+  const businessSheets = ss.getSheets().filter(function(sheet) {
+    return sheet.getName() !== "シート1" && sheet.getName() !== "Sheet1";
+  });
+  if (businessSheets.length > 0) {
+    throw new Error("既存の業務シートがあります。新規DBではinitializeDatabase()、既存DBではmigratePhase2Schema()を使用してください。");
+  }
+
+  ss.setSpreadsheetTimeZone("Asia/Tokyo");
+  _setupMasterSheets(ss);
+  _setupTransactionSheets(ss);
+  _setupAggregateSheets(ss);
+  _setupLogSheet(ss);
+  ["シート1", "Sheet1"].forEach(function(name) {
+    const defaultSheet = ss.getSheetByName(name);
+    if (defaultSheet) ss.deleteSheet(defaultSheet);
+  });
+  _insertInitialMasterData(ss);
+  writeLog("INITIALIZE", "SCHEMA", "DATABASE", "新規DBを初期化");
+}
+
+/** 既存DBへPhase2のシート・末尾列だけを追加する（既存行・既存列は変更しない）。 */
+function migratePhase2Schema() {
+  const ss = getSpreadsheet();
+  let expense = ss.getSheetByName(CONFIG.SHEETS.T_EXPENSE);
+  if (!expense) {
+    expense = _createSheet(ss, CONFIG.SHEETS.T_EXPENSE);
+    _setHeaders(expense, [
+      "経費ID", "発生日", "部門ID", "原価区分", "勘定科目", "金額",
+      "支払区分", "支払予定日", "支払口座ID", "取引先ID", "メモ",
+      "登録日時", "状態", "発生元種別", "発生元ID"
+    ]);
+  }
+  _ensureTrailingHeaders_(ss.getSheetByName(CONFIG.SHEETS.T_PRODUCTION), ["使用原料ID", "部門ID"]);
+  _ensureTrailingHeaders_(ss.getSheetByName(CONFIG.SHEETS.A_PAYABLE), ["発生元種別", "発生元ID"]);
+  writeLog("MIGRATE", "SCHEMA", "PHASE2", "Phase2スキーマを追加");
+}
+
+function _ensureTrailingHeaders_(sheet, headers) {
+  if (!sheet) throw new Error("対象シートがありません。");
+  const width = Math.max(sheet.getLastColumn(), 1);
+  const current = sheet.getRange(1, 1, 1, width).getValues()[0].map(String);
+  headers.forEach(function(header) {
+    if (current.indexOf(header) === -1) {
+      const col = sheet.getLastColumn() + 1;
+      sheet.getRange(1, col).setValue(header);
+      current.push(header);
+    }
+  });
 }
 
 // ============================================================
@@ -141,7 +196,7 @@ function _setupTransactionSheets(ss) {
   _setHeaders(tProd, [
     "製造ID", "製造日", "ロット番号", "商品ID", "フレーバー",
     "使用原料数量", "完成数量", "不良数量", "廃棄数量",
-    "作業時間", "作業人数", "担当者ID", "メモ", "登録日時"
+    "作業時間", "作業人数", "担当者ID", "メモ", "登録日時", "使用原料ID", "部門ID"
   ]);
   _formatSheet(tProd, "#0D47A1");
 
@@ -186,6 +241,15 @@ function _setupTransactionSheets(ss) {
   ]);
   _formatSheet(tSalary, "#0D47A1");
 
+  // T_経費（損益・買掛・資金繰りを再計算するための原本）
+  const tExpense = _createSheet(ss, CONFIG.SHEETS.T_EXPENSE);
+  _setHeaders(tExpense, [
+    "経費ID", "発生日", "部門ID", "原価区分", "勘定科目", "金額",
+    "支払区分", "支払予定日", "支払口座ID", "取引先ID", "メモ",
+    "登録日時", "状態", "発生元種別", "発生元ID"
+  ]);
+  _formatSheet(tExpense, "#0D47A1");
+
   Logger.log("✅ トランザクションシート作成完了");
 }
 
@@ -217,7 +281,7 @@ function _setupAggregateSheets(ss) {
   _setHeaders(aPay, [
     "買掛ID", "仕入ID", "取引先ID", "取引先名", "支払予定額",
     "支払予定日", "支払済額", "未払額", "状態",
-    "遅延日数", "支払実績日", "支払実績額", "最終更新日時"
+    "遅延日数", "支払実績日", "支払実績額", "最終更新日時", "発生元種別", "発生元ID"
   ]);
   _formatSheet(aPay, "#4A148C");
 

@@ -51,7 +51,7 @@ function navigate(page) {
   var titles = {
     home:"ホーム", purchase:"仕入入力", process:"工程入力",
     production:"製造入力", sales:"売上入力", consignment:"委託販売管理",
-    attendance:"勤怠入力", inventory:"在庫管理", receivable:"売掛管理",
+    attendance:"勤怠入力", expense:"経費入力", inventory:"在庫管理", receivable:"売掛管理",
     cashflow:"資金繰り", "analysis-dept":"部門別損益",
     "analysis-product":"商品別損益",
     "analysis-person":"人別分析", "analysis-process":"工程分析", master:"マスタ管理"
@@ -62,10 +62,10 @@ function navigate(page) {
   var renderers = {
     home: renderHome, purchase: renderPurchase, process: renderProcess,
     sales: renderSales, production: renderProduction,
-    consignment: renderConsignment, attendance: renderAttendance,
+    consignment: renderConsignment, attendance: renderAttendance, expense: renderExpense,
     inventory: renderInventory, receivable: renderReceivable,
     cashflow: renderCashflow, master: renderMaster,
-    "analysis-person": renderPersonAnalysis,
+    "analysis-person": renderPersonAnalysis, "analysis-process": renderProcessAnalysis,
     "analysis-dept": renderDeptPL,
     "analysis-product": renderProductPL
   };
@@ -524,8 +524,26 @@ function submitProcess() {
 // 人別分析（簡易版）
 function renderPersonAnalysis() {
   var main = document.getElementById("mainContent");
-  main.innerHTML = '<div class="card"><div class="card-body"><div class="alert alert-low">📊 人別分析はデータが蓄積されると表示されます。</div></div></div>';
-  return Promise.resolve();
+  var ym = today().substring(0, 7);
+  main.innerHTML = '<div class="card"><div class="card-body"><input type="month" id="personYm" value="' + ym + '"> <button class="btn btn-primary" onclick="renderPersonAnalysis()">集計</button><div id="personResult" class="table-wrap" style="margin-top:16px"></div></div></div>';
+  return callGet("getPersonAnalysis", { yearMonth: ym }).then(function(res) {
+    var rows = res.success ? (res.data.summary || []) : [];
+    document.getElementById("personResult").innerHTML = '<table class="data-table"><thead><tr><th>従業員</th><th>作業時間(分)</th><th>加工量</th><th>生産性</th><th>平均歩留まり</th></tr></thead><tbody>' + rows.map(function(r) {
+      return '<tr><td>' + escapeHtml(r.employeeName) + '</td><td>' + fmt(r.totalMinutes) + '</td><td>' + fmt(r.totalQty) + '</td><td>' + fmt(r.avgProductivity) + '</td><td>' + fmt(r.avgYieldRate) + '%</td></tr>';
+    }).join("") + '</tbody></table>';
+  });
+}
+
+function renderProcessAnalysis() {
+  var main = document.getElementById("mainContent");
+  var ym = today().substring(0, 7);
+  main.innerHTML = '<div class="card"><div class="card-body"><input type="month" value="' + ym + '"><div id="processResult" class="table-wrap" style="margin-top:16px"></div></div></div>';
+  return callGet("getProcessAnalysis", { yearMonth: ym }).then(function(res) {
+    var rows = res.success ? (res.data.processes || []) : [];
+    document.getElementById("processResult").innerHTML = '<table class="data-table"><thead><tr><th>部門</th><th>工程</th><th>作業時間(分)</th><th>加工量</th><th>歩留まり</th><th>ロス率</th></tr></thead><tbody>' + rows.map(function(r) {
+      return '<tr><td>' + escapeHtml(r.deptName) + '</td><td>' + escapeHtml(r.processName) + '</td><td>' + fmt(r["総作業時間"]) + '</td><td>' + fmt(r["総作業量(kg)"]) + '</td><td>' + fmt(r["歩留まり率(%)"]) + '%</td><td>' + fmt(r["ロス率(%)"]) + '%</td></tr>';
+    }).join("") + '</tbody></table>';
+  });
 }
 
 // ============================================================
@@ -1402,6 +1420,30 @@ function submitAttendance() {
     btn.textContent = "✅ 勤怠を登録"; btn.disabled = false;
     if (res.success) { showToast("勤怠を登録しました（労務費: ¥" + fmt(res.data.laborCost) + "）"); navigate("attendance"); }
     else showToast("エラー: " + res.message, true);
+  });
+}
+
+function renderExpense() {
+  var main = document.getElementById("mainContent");
+  main.innerHTML = '<div class="card"><div class="card-header"><span class="card-title">経費入力</span></div><div class="card-body"><div class="form-grid">' +
+    '<div class="form-group"><label>発生日</label><input type="date" class="form-control" id="ex_date" value="' + today() + '"></div>' +
+    '<div class="form-group"><label>部門</label><select class="form-control" id="ex_dept"><option value="">選択</option>' + makeOptions(App.masters.departments || [], "部門ID", "部門名") + '</select></div>' +
+    '<div class="form-group"><label>原価区分</label><select class="form-control" id="ex_cat"><option>包材費</option><option>外注費</option><option>製造経費</option><option>販管費</option></select></div>' +
+    '<div class="form-group"><label>勘定科目</label><input class="form-control" id="ex_title"></div>' +
+    '<div class="form-group"><label>金額</label><input type="number" class="form-control" id="ex_amount"></div>' +
+    '<div class="form-group"><label>支払区分</label><select class="form-control" id="ex_payment"><option>即時払</option><option>未払</option></select></div>' +
+    '<div class="form-group"><label>支払予定日</label><input type="date" class="form-control" id="ex_due"></div>' +
+    '<div class="form-group"><label>支払口座</label><select class="form-control" id="ex_account"><option value="">選択</option>' + makeOptions(App.masters.accounts || [], "口座ID", "口座名") + '</select></div>' +
+    '</div><div class="form-actions"><button class="btn btn-primary" id="ex_submit" onclick="submitExpense()">経費を登録</button></div></div></div>';
+  return Promise.resolve();
+}
+
+function submitExpense() {
+  var btn = document.getElementById("ex_submit");
+  btn.disabled = true;
+  callPost("saveExpense", { expenseDate: document.getElementById("ex_date").value, deptId: document.getElementById("ex_dept").value, costCategory: document.getElementById("ex_cat").value, accountTitle: document.getElementById("ex_title").value, amount: document.getElementById("ex_amount").value, paymentType: document.getElementById("ex_payment").value, scheduledPayDate: document.getElementById("ex_due").value, payAccountId: document.getElementById("ex_account").value }).then(function(res) {
+    btn.disabled = false;
+    if (res.success) { showToast("経費を登録しました"); renderExpense(); } else showToast("エラー: " + res.message, true);
   });
 }
 

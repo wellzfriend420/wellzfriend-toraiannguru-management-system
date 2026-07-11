@@ -61,6 +61,8 @@ const PurchaseService = {
         "",           // 支払実績日
         "",           // 支払実績額
         now,
+        "仕入",
+        purchaseId,
       ]);
     }
 

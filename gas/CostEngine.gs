@@ -15,7 +15,7 @@ const CostEngine = {
     );
 
     // 原材料費：使用原料数量 × 仕入単価（簡易計算）
-    const rawCost = this._calcRawMaterialCost(params.productId, params.usedQty);
+    const rawCost = this._calcRawMaterialCost(params.rawMaterialId, params.usedQty);
 
     // 労務費：作業時間 × 人数 × 平均時給（概算）
     const avgWage = this._getAvgWage(params.deptId);
@@ -85,6 +85,7 @@ const CostEngine = {
 
   // 原材料費計算（仕入データから単価を取得）
   _calcRawMaterialCost(productId, usedQty) {
+    if (!productId) return 0;
     const purchases = getSheetData(CONFIG.SHEETS.T_PURCHASE);
     const relevant  = purchases.filter(p => p["品目ID"] === productId);
     if (relevant.length === 0) return 0;

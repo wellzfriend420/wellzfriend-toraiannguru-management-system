@@ -32,6 +32,8 @@ const ProductionService = {
       d.employeeId || "",
       d.memo || "",
       now,
+      d.rawMaterialId || "",
+      d.deptId || "DEPT002",
     ]);
 
     // ② 加工済在庫を減少
@@ -61,6 +63,7 @@ const ProductionService = {
       productionId,
       yearMonth:    d.productionDate.substring(0, 7),
       productId:    d.productId,
+      rawMaterialId: d.rawMaterialId || "",
       flavor:       d.flavor || "",
       deptId:       d.deptId || "DEPT002",
       usedQty,

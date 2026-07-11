@@ -52,6 +52,25 @@ function updateRowById(sheetName, idColumnName, id, updates) {
   return false;
 }
 
+function updateRowByFields(sheetName, criteria, updates) {
+  const sheet = getSheet(sheetName);
+  const data = sheet.getDataRange().getValues();
+  const headers = data[0];
+  for (let i = 1; i < data.length; i++) {
+    const matches = Object.keys(criteria).every(key => {
+      const index = headers.indexOf(key);
+      return index !== -1 && String(data[i][index]) === String(criteria[key]);
+    });
+    if (!matches) continue;
+    Object.keys(updates).forEach(key => {
+      const colIndex = headers.indexOf(key);
+      if (colIndex !== -1) sheet.getRange(i + 1, colIndex + 1).setValue(updates[key]);
+    });
+    return true;
+  }
+  return false;
+}
+
 function generateId(prefix) {
   return prefix + Utilities.getUuid().replace(/-/g, "").slice(0, 20).toUpperCase();
 }
@@ -111,6 +130,7 @@ const ACTION_ROLES = {
   saveConsignReport: ["admin", "editor"],
   saveAttendance: ["admin", "editor"],
   saveSalary: ["admin", "editor"],
+  saveExpense: ["admin", "editor"],
   updateCashflow: ["admin", "editor"],
   createPaymentSchedule: ["admin", "editor"],
   saveDirectEntry: ["admin", "editor"],

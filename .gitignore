@@ -1,0 +1,13 @@
+.clasp.json
+.clasprc.json
+.env
+.env.*
+!.env.example
+node_modules/
+coverage/
+dist/
+tmp/
+*.log
+*.bak
+*顧客データ*
+*本番データ*

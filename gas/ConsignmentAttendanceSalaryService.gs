@@ -63,14 +63,22 @@ const ConsignmentService = {
       });
     }
 
-    // 売上生成（手数料を差し引いた純売上）
+    // 売上は総額、販売手数料は経費原本へ分ける（損益の内訳を再計算可能にする）
     const netAmount = Number(d.soldAmount) - Number(d.commission);
     const salesId = generateId("SAL");
     appendRow(CONFIG.SHEETS.T_SALES, [
       salesId, d.reportDate, "委託販売", d.consigneeId, "",
-      d.productId, d.flavor || "", d.soldQty, "", 0, netAmount,
+      d.productId, d.flavor || "", d.soldQty, d.unit || "", 0, Number(d.soldAmount),
       "掛売上", d.settlementDate || "", d.scheduledReceiveDate || "", "", d.memo || "", now,
     ]);
+
+    if (Number(d.commission) > 0) {
+      appendRow(CONFIG.SHEETS.T_EXPENSE, [
+        generateId("EXP"), d.reportDate, d.deptId || "", "販管費", "販売手数料",
+        Number(d.commission), "相殺", d.settlementDate || "", d.receiveAccountId || "",
+        d.consigneeId, "委託販売報告から自動計上", now, "有効", "委託販売報告", reportId,
+      ]);
+    }
 
     // 売掛生成
     const receivableId = generateId("REC");
@@ -113,12 +121,7 @@ const AttendanceService = {
       d.memo || "", now,
     ]);
 
-    // 部門別原価へ労務費を反映
-    CostEngine.addLaborCost({
-      yearMonth:  d.workDate.substring(0, 7),
-      deptId:     d.deptId,
-      laborCost,
-    });
+    // 労務費の原本は T_勤怠。A_原価へ増分加算せず、集計時に再計算する。
 
     writeLog("INSERT", CONFIG.SHEETS.T_ATTENDANCE, attendId, "勤怠登録");
     return successResponse({ attendId, laborCost }, "勤怠を登録しました");

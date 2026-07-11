@@ -77,6 +77,7 @@ function routeSaveAction(action, data) {
       // ========== 勤怠・給与 ==========
       case "saveAttendance":     return AttendanceService.save(data);
       case "saveSalary":         return SalaryService.save(data);
+      case "saveExpense":        return ExpenseService.save(data);
 
       // ========== 資金繰り実績更新（逆反映） ==========
       case "updateCashflow":     return CashflowService.updateActual(data);
@@ -134,11 +135,13 @@ function handleGetApi(action, params) {
       // 売上・仕入一覧
       case "getSales":         return successResponse(getSheetData(CONFIG.SHEETS.T_SALES));
       case "getPurchases":     return getPurchasesWithDetail();
+      case "getExpenses":      return successResponse(getSheetData(CONFIG.SHEETS.T_EXPENSE));
 
       // 経営分析
       case "getDeptPL":        return AnalysisEngine.getDeptPL(params);
       case "getProductPL":     return AnalysisEngine.getProductPL(params);
       case "getProcessAnalysis": return AnalysisEngine.getProcessAnalysis(params);
+      case "getPersonAnalysis":  return AnalysisEngine.getPersonAnalysis(params);
 
       // ホームサマリー
       case "getHomeSummary":   return getHomeSummary();

@@ -18,7 +18,7 @@ const ProcessService = {
     const lossQty    = beforeQty - afterQty;
     const lossRate   = beforeQty > 0 ? Math.round((lossQty / beforeQty) * 10000) / 100 : 0;
     const totalMins  = Number(d.totalMinutes) || 0;
-    const kgPerHour  = totalMins > 0 ? Math.round((afterQty / (totalMins / 60)) * 100) / 100 : 0;
+    const toKg = qty => d.unit === "g" ? qty / 1000 : qty;
 
     // ① T_工程（ヘッダー）に登録（使用原料・加工後商品も記録する）
     appendRow(CONFIG.SHEETS.T_PROCESS, [
@@ -47,7 +47,7 @@ const ProcessService = {
     const workers = d.workers || [];
     workers.forEach(w => {
       const workerMins = Number(w.minutes) || 0;
-      const workerQty  = Number(w.quantity) || 0;
+      const workerQty  = toKg(Number(w.quantity) || 0);
       const productivity = workerMins > 0
         ? Math.round((workerQty / (workerMins / 60)) * 100) / 100
         : 0;
@@ -112,7 +112,7 @@ const ProcessService = {
       deptId:     d.deptId,
       processId:  d.processId,
       totalMins,
-      afterQty,
+      afterQty: toKg(afterQty),
       yieldRate,
       lossRate,
     });
@@ -124,7 +124,7 @@ const ProcessService = {
         employeeId:  w.employeeId,
         processId:   d.processId,
         minutes:     Number(w.minutes) || 0,
-        quantity:    Number(w.quantity) || 0,
+        quantity:    toKg(Number(w.quantity) || 0),
         yieldRate,
       });
     });
